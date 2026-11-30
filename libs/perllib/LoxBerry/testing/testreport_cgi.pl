@@ -48,7 +48,8 @@ writefile("$tmp/plugins/weather/sub/cloud.json", '{"account":{"user":"me","clien
 writefile("$tmp/plugins/weather/notes.yaml", "token: \"yamlToken99\"\nport: 1883\n");
 
 @main::RP_SECRETFILES = ("$tmp/general.json", "$tmp/telegram.json", "$tmp/broken.json", "$tmp/missing.json");
-$main::RP_PLUGINCONFIGDIR = "$tmp/plugins";
+@main::RP_PLUGINCONFIGDIRS = ("$tmp/plugins");
+@main::RP_SPACEFILES = ();
 
 my $secrets = rp_secrets();
 my %s = map { $_ => 1 } @$secrets;
@@ -95,6 +96,58 @@ is(red('Temperatur 21.5 °C, Status OK'), 'Temperatur 21.5 °C, Status OK', 'no_
 is(red('Passwort geändert'), 'Passwort geändert', 'no_false_positive_word');
 is(red('log at /opt/loxberry/log/x.log'), 'log at /opt/loxberry/log/x.log', 'no_redact_loxberry_path');
 is(red('admin_password = loxberry'), 'admin_password = ***', 'default_password_by_pattern');
+
+# --- Befunde aus dem Review ---
+is(red('GET https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage'),
+	'GET https://api.telegram.org/bot***/sendMessage', 'review_telegram_in_url');
+is(red('token 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsa-/x'), 'token ***/x', 'review_telegram_trailing_dash');
+is(red('password=ab,cd'), 'password=***', 'review_password_with_comma');
+is(red('"password":"a\"b c"'), '"password":"***"', 'review_password_quoted_escaped');
+is(red('pass: "my secret pw"'), 'pass: "***"', 'review_password_quoted_spaces');
+is(red('secret_key=abcdef'), 'secret_key=***', 'review_secret_key');
+is(red('passphrase = correct horse battery'), 'passphrase = ***', 'review_passphrase_spaces');
+is(red('pw=geheim1'), 'pw=***', 'review_pw');
+is(red('ftp://user:pa/ss@host/x'), 'ftp://user:***@host/x', 'review_url_password_with_slash');
+is(red("account default\npassword S3cret!xy\nfrom a"), "account default\npassword ***\nfrom a", 'review_msmtp_form');
+is(red('authorization: bearer abcdefghijkl'), 'authorization: bearer ***', 'review_auth_lowercase');
+is(red('Authorization: Basic dXNlcjpwYXNzd29yZA=='), 'Authorization: Basic ***', 'review_auth_basic');
+is(red('Basic configuration loaded'), 'Basic configuration loaded', 'review_no_basic_false_positive');
+is(red('Token expired, renewing'), 'Token expired, renewing', 'review_no_token_word_false_positive');
+is(red('?a=1&client_secret=xyz&b=2'), '?a=1&client_secret=***&b=2', 'review_query_client_secret');
+
+# Schluesselnamen
+ok(rp_is_secretkey($_), "secretkey_$_") for qw(Pass Pass_raw Brokerpass influxdbpass BOT_TOKEN aktionstoken APIKEY apiKey api_key
+	secret_key passphrase passcode pw pin client_secret refresh_token Credentials_raw https-private-key key PHPSESSID admin_password);
+ok(!rp_is_secretkey($_), "notsecretkey_$_") for qw(Bypass_ports bypass Compass keyboard keymap passthrough_mode Brokeruser
+	Ipaddress units sort_key_order Cloudurl spinner);
+
+# Kurze/numerische Geheimnisse nur als ganzes Wort
+is(rp_redact('pin 4711 port 47110 x4711', ['4711']), 'pin *** port 47110 x4711', 'short_secret_word_boundary');
+is(rp_redact('k=abcdefghij1 xabcdefghij1y', ['abcdefghij1']), 'k=*** x***y', 'long_secret_anywhere');
+
+# Pfad-Ausnahme nur fuer vorhandene Dateien; Passwort mit / wird erfasst
+my %h2;
+rp_collect({ Pass => '/Pw2024', Keyfile => "$tmp/general.json" }, undef, \%h2);
+ok($h2{'/Pw2024'}, 'secret_slash_password_collected');
+ok(!$h2{"$tmp/general.json"}, 'existing_path_not_secret');
+
+# msmtprc mit "password wert"
+writefile("$tmp/msmtprc", "account default\nhost smtp.example.com\nuser me\npassword SmtpGeheim9\n");
+@main::RP_SPACEFILES = ("$tmp/msmtprc");
+my %s3 = map { $_ => 1 } @{ rp_secrets() };
+ok($s3{'SmtpGeheim9'}, 'secret_msmtprc');
+ok(!$s3{'smtp.example.com'}, 'no_secret_msmtp_host');
+
+# Repo-Erkennung: reservierte Pfade
+is(rp_github_repo('https://github.com/sponsors/jan'), '', 'repo_sponsors_rejected');
+is(rp_github_repo('https://github.com/orgs/foo/people', 'https://github.com/foo/bar/wiki'), 'foo/bar', 'repo_skips_reserved_then_wiki');
+
+# Aktion redact
+rp_action('redact', undef, JSON->new->utf8->encode({ title => 'Fehler mit mqttGeheim1', description => 'apikey: zzz-123 klappt nicht' }));
+is($main::response{fields}{title}, 'Fehler mit ***', 'action_redact_title');
+is($main::response{fields}{description}, 'apikey: ***', 'action_redact_description');
+rp_action('redact', undef, 'kein json');
+is($main::response{error}, 1, 'action_redact_invalid');
 
 my $deep = rp_redact_deep({ a => [ 'x mqttGeheim1' ], b => 'ok' }, $secrets);
 is($deep->{a}[0], 'x ***', 'redact_deep');

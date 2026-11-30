@@ -30,14 +30,26 @@ our @RP_SECRETFILES = (
 );
 our $RP_HEALTHFILES = [ '/dev/shm/healthcheck.json', "$lbhomedir/log/system/healthcheck.json" ];
 our $RP_LOGROOT = "$lbhomedir/log/";
-our $RP_PLUGINCONFIGDIR = "$lbhomedir/config/plugins";
-
-# Schluessel, deren Werte als geheim gelten (Core- und Plugin-Konfiguration)
-our $RP_SECRETKEY = qr/pass|pwd|cred|token|secret|api.?key|psk|private|auth.?key|access.?key|client.?id|bearer|(?:^|[_.\-])key$|^key/i;
+# Konfigurationen mit "schluessel wert" (ohne = oder :), z. B. msmtprc mit dem SMTP-Passwort
+our @RP_SPACEFILES = ( "$lbhomedir/system/msmtp/msmtprc" );
+# Plugin-Konfiguration komplett, in data/ nur kleine Dateien (Tokens), keine Datenarchive
+our @RP_PLUGINCONFIGDIRS = ( [ "$lbhomedir/config/plugins", 262144 ], [ "$lbhomedir/data/plugins", 32768 ] );
+our $RP_MAXCONFIGFILES = 800;
 
 # Werte, die zwar unter einem Geheimnis-Schluessel stehen koennen (Standardpasswoerter),
 # aber zu haeufig sind, um sie ueberall zu ersetzen. Hinter password= usw. greifen die Muster trotzdem.
 our %RP_COMMONWORDS = map { $_ => 1 } qw(loxberry admin administrator root pi user guest test password passwort changeme default secret strict lax none);
+
+# Woerter in Schluesselnamen, die einen geheimen Wert kennzeichnen (siehe rp_is_secretkey)
+our %RP_SECRETWORD = map { $_ => 1 } qw(pass passwd password passphrase passcode pwd pw pin secret secrets token
+	cred creds credential credentials psk apikey bearer cookie session sessionid phpsessid signature sig);
+our %RP_SECRETPAIR = map { $_ => 1 } qw(apikey privatekey accesskey authkey secretkey appkey appsecret clientsecret
+	licensekey encryptionkey masterkey sharedkey presharedkey authtoken);
+our %RP_NOTSECRET = map { $_ => 1 } qw(bypass compass surpass trespass overpass underpass);
+
+# Erste Pfadteile auf github.com, die kein Benutzer bzw. keine Organisation sind
+our %RP_GH_RESERVED = map { $_ => 1 } qw(sponsors orgs topics settings marketplace features about apps login
+	collections explore notifications pulls issues search trending users enterprise site security);
 
 our $RP_MAXLOGS  = 5;       # Logs pro Bericht
 our $RP_LOGLINES = 150;     # Zeilen pro Log (Ende der Datei)
@@ -64,7 +76,7 @@ sub main
 
 	my $action = $cgi->param('action') // '';
 	if ($action ne '') {
-		rp_action($action, scalar $cgi->param('keys'));
+		rp_action($action, scalar $cgi->param('keys'), scalar $cgi->param('fields'));
 		jsonresponse();
 	}
 
@@ -74,8 +86,25 @@ sub main
 
 sub rp_action
 {
-	my ($action, $keys) = @_;
+	my ($action, $keys, $fields) = @_;
 	my $secrets = rp_secrets();
+
+	# Letzte Pruefung aller Texte (auch von Hand eingegebene) direkt vor dem Oeffnen von GitHub
+	if ($action eq 'redact') {
+		my $in = eval { JSON->new->utf8->decode($fields // '') };
+		if (ref $in ne 'HASH') {
+			$response{error} = 1;
+			$response{message} = "Invalid fields";
+			return;
+		}
+		my %out;
+		foreach my $k (keys %$in) {
+			next if ref $in->{$k};
+			$out{$k} = rp_redact($in->{$k} // '', $secrets);
+		}
+		%response = ( error => 0, fields => \%out );
+		return;
+	}
 
 	if ($action eq 'info') {
 		%response = (
@@ -121,6 +150,15 @@ sub rp_action
 sub rp_secrets
 {
 	my %seen;
+	foreach my $file (@RP_SPACEFILES) {
+		next if !-r $file or -s $file > 262144;
+		foreach my $line (split /\r?\n/, rp_chars(LoxBerry::System::read_file($file) // '')) {
+			next if $line !~ /^\s*([A-Za-z_][\w.-]*)\s+(.+?)\s*$/;
+			my ($k, $v) = ($1, $2);
+			$v =~ s/^(["'])(.*)\1$/$2/;
+			rp_collect($v, $k, \%seen);
+		}
+	}
 	foreach my $file (@RP_SECRETFILES, rp_pluginconfigs()) {
 		next if !-r $file or -s $file > 262144;
 		my $raw = LoxBerry::System::read_file($file);
@@ -146,19 +184,22 @@ sub rp_secrets
 sub rp_pluginconfigs
 {
 	my @files;
-	my @dirs = ($RP_PLUGINCONFIGDIR);
+	# Eintraege: [ Verzeichnis, maximale Dateigroesse ]
+	my @dirs = grep { -d $_->[0] } map { ref $_ ? $_ : [ $_, 262144 ] } @RP_PLUGINCONFIGDIRS;
 	my $depth = 0;
-	while (@dirs and $depth++ < 3) {
+	while (@dirs and $depth++ < 3 and @files < $RP_MAXCONFIGFILES) {
 		my @next;
-		foreach my $d (@dirs) {
+		foreach my $entry (@dirs) {
+			my ($d, $max) = @$entry;
 			opendir(my $dh, $d) or next;
 			foreach my $e (readdir $dh) {
 				next if $e =~ /^\./;
 				my $p = "$d/$e";
 				if (-d $p and !-l $p) {
-					push @next, $p;
-				} elsif (-f $p and $e =~ /\.(?:json|cfg|ini|conf|ya?ml|env|txt)$/i) {
+					push @next, [ $p, $max ];
+				} elsif ($e =~ /\.(?:json|cfg|ini|conf|ya?ml|env|txt)$/i and -f $p and -s $p <= $max) {
 					push @files, $p;
+					last if @files >= $RP_MAXCONFIGFILES;
 				}
 			}
 			closedir($dh);
@@ -166,6 +207,26 @@ sub rp_pluginconfigs
 		@dirs = @next;
 	}
 	return @files;
+}
+
+# Klingt der Schluesselname nach Passwort, Token, API-Key oder Zugangsdaten?
+# Zerlegt in Woerter (snake_case, kebab-case, camelCase), damit "Bypass" oder "keyboard" nicht zaehlen.
+sub rp_is_secretkey
+{
+	my ($key) = @_;
+	return 0 if !defined $key;
+	(my $k = $key) =~ s/([a-z0-9])([A-Z])/$1_$2/g;
+	my @t = grep { $_ ne '' } split(/[^a-z0-9]+/, lc $k);
+	return 1 if @t == 1 and $t[0] eq 'key';
+	for my $i (0 .. $#t) {
+		my $w = $t[$i];
+		next if $RP_NOTSECRET{$w};
+		return 1 if $RP_SECRETWORD{$w};
+		return 1 if $w =~ /(?:pass|passwd|password|passphrase|pwd|secret|token|apikey|psk)$/;
+		return 1 if $w =~ /^(?:password|passwd|passphrase|passcode|secret|token|apikey)/;
+		return 1 if $i < $#t and $RP_SECRETPAIR{ $w . $t[$i + 1] };
+	}
+	return 0;
 }
 
 sub rp_collect
@@ -176,13 +237,15 @@ sub rp_collect
 	} elsif (ref $node eq 'ARRAY') {
 		rp_collect($_, $key, $seen) for @$node;
 	} elsif (defined $node and !ref $node and defined $key) {
-		return if $key !~ $RP_SECRETKEY;
+		return if !rp_is_secretkey($key);
 		my $v = rp_chars("$node");
+		$v =~ s/^\s+|\s+$//g;
 		return if length($v) < 4;
 		return if $v =~ /^(?:true|false|null|none|yes|no|on|off|enabled?|disabled?)$/i;
 		return if $RP_COMMONWORDS{lc $v} or lc($v) eq lc(LoxBerry::System::lbhostname() // '');
-		# Dateipfade und Umgebungsverweise sind keine Geheimnisse
-		return if $v =~ m{^(?:/|~/|\$\{|\$[A-Z_]+$|%2F)}i;
+		# Verweise auf Umgebungsvariablen und vorhandene Dateien sind keine Geheimnisse
+		return if $v =~ /^(?:\$\{[A-Za-z_]\w*\}|\$[A-Z_][A-Z0-9_]*)$/;
+		return if $v =~ m{^/} and -e $v;
 		$seen->{$v} = 1;
 		# Auch URL-kodiert (Pass vs. Pass_raw)
 		my $enc = rp_urlencode($v);
@@ -206,18 +269,31 @@ sub rp_redact
 	return $text if !defined $text;
 	foreach my $s (@{ $secrets || [] }) {
 		my $q = quotemeta($s);
-		$text =~ s/$q/$REDACTED/g;
+		if (length($s) < 8 or $s =~ /^\d+$/) {
+			# Kurze Werte (PINs, kurze Passwoerter) nicht mitten in anderen Woertern/Zahlen ersetzen
+			$text =~ s/(?<![A-Za-z0-9])$q(?![A-Za-z0-9])/$REDACTED/g;
+		} else {
+			$text =~ s/$q/$REDACTED/g;
+		}
 	}
-	# Zugangsdaten in URLs: scheme://user:pass@host
-	$text =~ s{(\b[a-z][a-z0-9+.-]*://[^\s/:@]+):[^\s@/]+@}{$1:$REDACTED\@}gi;
-	# Telegram-Bot-Token
-	$text =~ s/\b\d{6,}:[A-Za-z0-9_-]{30,}\b/$REDACTED/g;
-	# Authorization-Header
-	$text =~ s/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+\/=-]{8,}/$1 $REDACTED/g;
+	# Zugangsdaten in URLs: scheme://user:pass@host (das Passwort darf / enthalten)
+	$text =~ s{(\b[a-z][a-z0-9+.-]*://[^\s/:@]+):[^\s@]+@(?=[A-Za-z0-9\[])}{$1:$REDACTED\@}gi;
+	# Telegram-Bot-Token, auch in .../bot<id>:<token>/sendMessage
+	$text =~ s/(?<![0-9])\d{6,}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])/$REDACTED/g;
+	# Authorization-Header (auch klein geschrieben, HTTP/2) und Bearer-Tokens
+	$text =~ s/\b((?:proxy-)?authorization["']?\s*[:=]\s*["']?)(?:(bearer|basic|token|digest|negotiate)\s+)?[^\s"']+/$1 . (defined $2 ? "$2 " : '') . $REDACTED/gie;
+	$text =~ s/\b(bearer)\s+(?!\Q$REDACTED\E)[A-Za-z0-9._~+\/=-]{8,}/$1 $REDACTED/gi;
 	# Query-Parameter in URLs (?appid=..., &key=...)
-	$text =~ s/([?&](?:key|apikey|api_key|appid|token|access_token|auth|password|pass|pw|secret|sig|signature|code)=)[^&\s"'<>]+/$1$REDACTED/gi;
-	# key=value / "key": "value" fuer typische Geheimnis-Schluessel
-	$text =~ s/((?:pass(?:word|wd)?|pwd|[a-z_]*token|api[_-]?key|apikey|secret|client[_-]?secret|credentials?|psk|private[_-]?key|access[_-]?key|auth[_-]?key)["']?\s*[:=]\s*["']?)(?!\Q$REDACTED\E)[^\s"'&,;}]+/$1$REDACTED/gi;
+	$text =~ s/([?&](?:key|apikey|api_key|appid|app_key|token|access_token|refresh_token|id_token|auth|password|passwd|pass|pw|pwd|secret|client_secret|sig|signature|code|session|sid)=)[^&\s"'<>]+/$1$REDACTED/gi;
+	# key=value / key: value / "key": "value" fuer typische Geheimnis-Schluessel
+	my $sk = qr/(?:[A-Za-z0-9_.-]*(?:pass(?:word|wd|phrase|code)?|pwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?key|credentials?|psk)[A-Za-z0-9_.-]*|pw|cookie|session[_-]?id|phpsessid)/i;
+	# Wert in Anfuehrungszeichen: komplett, auch mit Leerzeichen, Komma oder \"
+	$text =~ s/(\b$sk["']?\s*[:=]\s*)"(?:[^"\\\n]|\\.)*"/$1"$REDACTED"/g;
+	$text =~ s/(\b$sk["']?\s*[:=]\s*)'(?:[^'\\\n]|\\.)*'/$1'$REDACTED'/g;
+	# Wert ohne Anfuehrungszeichen: bis zum Zeilenende, & oder } (Leerzeichen und Kommas gehoeren dazu)
+	$text =~ s/(\b$sk\s*[:=][ \t]*)(?!["'])(?!\Q$REDACTED\E)[^\s&}][^\n&}]*/$1$REDACTED/g;
+	# msmtp-Form "password geheim" am Zeilenanfang
+	$text =~ s/^(\s*(?:password|passwd|user_password)[ \t]+)\S.*$/$1$REDACTED/gim;
 	# Bekannte Key-Formate: Google, GitHub, AWS, JWT
 	$text =~ s/\bAIza[0-9A-Za-z_-]{35}\b/$REDACTED/g;
 	$text =~ s/\bgh[pousr]_[A-Za-z0-9]{30,}\b/$REDACTED/g;
@@ -310,10 +386,14 @@ sub rp_github_repo
 {
 	foreach my $url (@_) {
 		next if !defined $url or $url eq '';
-		return "$1/$2" if $url =~ m{^https?://raw\.githubusercontent\.com/([\w.-]+)/([\w.-]+)/}i;
-		if ($url =~ m{^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)}i) {
-			return "$1/$2";
+		my ($owner, $repo);
+		if ($url =~ m{^https?://raw\.githubusercontent\.com/([\w.-]+)/([\w.-]+)/}i) {
+			($owner, $repo) = ($1, $2);
+		} elsif ($url =~ m{^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:[/?#]|$)}i) {
+			($owner, $repo) = ($1, $2);
 		}
+		next if !defined $owner or $RP_GH_RESERVED{lc $owner};
+		return "$owner/$repo";
 	}
 	return '';
 }
