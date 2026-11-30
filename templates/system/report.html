@@ -243,7 +243,7 @@
 			$('#rp_sysshort').text('(LoxBerry ' + (m ? m[1] : '?') + (mod ? ', ' + mod[1] : '') + ')');
 			$('#rp_plugcount').text('(' + fmt(T.plugins, d.plugins.length) + ')');
 			var h = d.health || {};
-			var bad = (h.errors || 0) + (h.warnings || 0);
+			var bad = (parseInt(h.errors, 10) || 0) + (parseInt(h.warnings, 10) || 0);
 			$('#rp_healthshort').text('(' + (bad ? fmt(T.healthIssues, h.errors || 0, h.warnings || 0) : T.healthOk) + ')');
 			$('#rp_inc_health').prop('checked', bad > 0);
 			renderLogs();
