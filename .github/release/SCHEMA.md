@@ -41,9 +41,13 @@ releases before, listed further below.">
 Rules:
 
 - **First line** exactly `## 🆕 What's New in <version> (<Kind> Release)`.
-  `<Kind>` is `Bugfix` when the last number of the version is not 0
-  (`4.0.1.8`); for the first version of a new series the owner says which.
   The workflow refuses a file with any other first line.
+  `<Kind>` follows the LoxBerry numbering `a.b.c.d`
+  ([wiki: Die Versionen des LoxBerry](https://wiki.loxberry.de/installation_von_loxberry/die_versionen_des_loxberry/start)):
+  `a` major, `b` minor (even = stable, odd = testing), `c` bugfix series,
+  `d` build within the series. Every build of a bugfix series (`c` > 0,
+  e.g. `4.0.1.0` … `4.0.1.8`) is a `Bugfix` release. For a new major or
+  minor series (`5.0.0`, `4.2.0`) the owner says which (`Major`, `Minor`).
 - **Areas** (`###`), most important for users first. Use these names:
   Security, Updates, PHP, Apache, Web server settings, MQTT Gateway V2,
   MQTT Gateway V1, MQTT Finder, System Time, Plugin System, Remote Connect,

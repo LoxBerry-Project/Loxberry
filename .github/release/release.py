@@ -36,9 +36,13 @@ def parse_version(s):
 
 
 def parse_strict(s):
-    """Strict parser for a new version: exactly four numbers a.b.c.d."""
-    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", s or ""):
-        raise ValueError(f"Version must look like 4.0.1.8 (got '{s}')")
+    """Strict parser for a new version: a.b.c.d, or a.b.c for the start of a series.
+
+    LoxBerry numbering (wiki "Die Versionen des LoxBerry"): a = major,
+    b = minor (even: stable, odd: testing), c = bugfix series, d = build.
+    """
+    if not re.fullmatch(r"\d+\.\d+\.\d+(\.\d+)?", s or ""):
+        raise ValueError(f"Version must look like 4.0.1.8 or 4.1.0 (got '{s}')")
     return tuple(int(p) for p in s.split("."))
 
 
@@ -86,8 +90,11 @@ def pick_title(new, previous, given):
         return given
     if previous and vkey(previous["tag_name"])[:3] == vkey(new)[:3] and previous.get("name"):
         return previous["name"]
-    raise ValueError(f"{new} starts a new series: set the title field "
-                     f"(e.g. 'V{'.'.join(new.split('.')[:3])} Bugfix Release')")
+    series = ".".join(str(n) for n in vkey(new)[:3])
+    if vkey(new)[2] > 0:
+        return f"V{series} Bugfix Release"
+    raise ValueError(f"{new} starts a new major/minor series: set the title field "
+                     f"(e.g. 'V{series} Major Release')")
 
 
 def promote_check(version, releases):

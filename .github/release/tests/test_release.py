@@ -40,10 +40,14 @@ NOTES_4018 = (
 
 class ParseVersion(unittest.TestCase):
     def test_parse_strict_rejects(self):
-        for bad in ("4.0.1", "v4.0.1.8", "4.0.1.8-beta", "", "4.0.1.8.1"):
+        for bad in ("4.0", "v4.0.1.8", "v4.1.0", "4.0.1.8-beta", "", "4.0.1.8.1"):
             with self.assertRaises(ValueError, msg=bad):
                 release.parse_strict(bad)
         self.assertEqual(release.parse_strict("4.0.1.8"), (4, 0, 1, 8))
+
+    def test_parse_strict_three_parts(self):
+        # wiki: "mindestens drei Bloecke"; new series started as 4.0.0, 2.2.1
+        self.assertEqual(release.parse_strict("4.1.0"), (4, 1, 0))
 
     def test_parse_version_lax(self):
         self.assertEqual(release.parse_version("v3.0.0"), (3, 0, 0))
@@ -77,7 +81,7 @@ class CheckNewVersion(unittest.TestCase):
 
     def test_check_rejects_bad_format(self):
         with self.assertRaises(ValueError):
-            release.check_new_version("4.0.1", [], [])
+            release.check_new_version("4.0", [], [])
 
     def test_rerun_same_version_draft(self):
         releases = [rel("4.0.1.7"), rel("4.0.1.8", draft=True, rid=42)]
@@ -247,12 +251,20 @@ class PickTitle(unittest.TestCase):
         prev = rel("4.0.1.7", name="V4.0.1 Bugfix Release")
         self.assertEqual(release.pick_title("4.0.1.8", prev, ""), "V4.0.1 Bugfix Release")
         self.assertEqual(release.pick_title("4.0.1.8", prev, "  Custom  "), "Custom")
-        with self.assertRaises(ValueError):
-            release.pick_title("4.0.2.0", prev, "")
-        with self.assertRaises(ValueError):
-            release.pick_title("4.0.2.0", None, " ")
-        self.assertEqual(release.pick_title("4.0.2.0", None, "V4.0.2 Bugfix Release"),
-                         "V4.0.2 Bugfix Release")
+        self.assertEqual(release.pick_title("4.1.0.0", None, "V4.1.0 Testing Release"),
+                         "V4.1.0 Testing Release")
+
+    def test_pick_title_new_bugfix_series(self):
+        # wiki: third number = bugfix series -> title follows from the version
+        prev = rel("4.0.1.7", name="V4.0.1 Bugfix Release")
+        self.assertEqual(release.pick_title("4.0.2.0", prev, ""), "V4.0.2 Bugfix Release")
+        self.assertEqual(release.pick_title("4.0.2", None, " "), "V4.0.2 Bugfix Release")
+
+    def test_pick_title_new_major_minor_series_needs_title(self):
+        prev = rel("4.0.1.7", name="V4.0.1 Bugfix Release")
+        for new in ("4.1.0.0", "4.1.0", "5.0.0.0"):
+            with self.assertRaises(ValueError, msg=new):
+                release.pick_title(new, prev, "")
 
 
 class PromoteCheck(unittest.TestCase):
@@ -298,7 +310,7 @@ class Cli(unittest.TestCase):
             self.assertEqual(r.stdout.strip(), "changed=true")
             with open(path, encoding="utf-8", newline="") as f:
                 self.assertIn('"Version" : "4.0.1.8"', f.read())
-            r = subprocess.run([sys.executable, script, "bump", "--version", "4.0.1",
+            r = subprocess.run([sys.executable, script, "bump", "--version", "4.0",
                                 "--file", path], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn("4.0.1.8", r.stderr)  # error message shows expected format
