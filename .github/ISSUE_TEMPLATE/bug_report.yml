@@ -15,12 +15,14 @@ body:
         [df]: https://github.com/LoxBerry-Project/Loxberry/discussions
         [issues]: https://github.com/LoxBerry-Project/Loxberry/issues
   - type: textarea
+    id: description
     validations:
       required: true
     attributes:
       label: Describe the bug
       description: A clear and concise description of what the bug is and what you expected instead.
   - type: textarea
+    id: steps
     validations:
       required: true
     attributes:
@@ -30,41 +32,31 @@ body:
         2.
         3.
   - type: input
+    id: version
     validations:
       required: true
     attributes:
       label: LoxBerry version
       description: See System → LoxBerry Update, e.g. 4.0.1.7
-  - type: dropdown
-    validations:
-      required: true
-    attributes:
-      label: Hardware / platform
-      options:
-        - Raspberry Pi
-        - Other single-board computer
-        - Virtual machine / x86
-        - other
-  - type: dropdown
-    validations:
-      required: true
-    attributes:
-      label: Debian base
-      description: "Shown with `cat /etc/debian_version` or on the System Information page"
-      options:
-        - Trixie (13)
-        - Bookworm (12)
-        - Bullseye (11)
-        - older / unknown
   - type: textarea
+    id: system
     validations:
       required: true
+    attributes:
+      label: System
+      description: >
+        Hardware (e.g. Raspberry Pi 4, VM), Debian base (Trixie/Bookworm/Bullseye) and kernel.
+        The page **System → Report a problem** in the LoxBerry web interface fills this in automatically.
+      render: text
+  - type: textarea
+    id: logs
     attributes:
       label: Log details
       render: text
       description: >
         Relevant log output (Log Manager or /opt/loxberry/log/system*). The log should cover the moment the problem occurs.
   - type: textarea
+    id: context
     attributes:
       label: Additional context
-      description: Installed plugins involved, screenshots, Miniserver generation/firmware, anything else that helps.
+      description: Installed plugins involved, healthcheck result, screenshots, Miniserver generation/firmware, anything else that helps.
