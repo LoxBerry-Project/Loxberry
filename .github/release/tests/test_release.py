@@ -205,6 +205,28 @@ class AssembleBody(unittest.TestCase):
         self.assertIn("\n## 🚀 What's New in V4.0.0\n", body)
         self.assertEqual(body.count("## Known Issues"), 1)
 
+    def test_previous_only_known_issues_kept(self):
+        prev = "## Known Issues\n\n- issue a\n\n---\n\n## Migration Notes\n\n- note b\n"
+        body = release.assemble_body(NOTES_4018, prev, False)
+        self.assertIn("(#1636)\n\n---\n\n## Known Issues\n\n- issue a", body)
+        self.assertIn("## Migration Notes\n\n- note b\n", body)
+
+    def test_previous_migration_notes_without_known_issues(self):
+        prev = "## 🆕 What's New in 4.0.1.7 (Bugfix Release)\n\nOld.\n\n---\n\n## Migration Notes\n\n- b\n"
+        body = release.assemble_body(NOTES_4018, prev, False)
+        self.assertIn("\n## What's New in 4.0.1.7\n\nOld.\n\n---\n\n## Migration Notes\n\n- b\n", body)
+
+    def test_whatsnew_curly_apostrophe_lowercase(self):
+        prev = "## What’s new in 4.0.1.7\n\nOld text.\n\n## Known Issues\n\n- x\n"
+        body = release.assemble_body(NOTES_4018, prev, False)
+        self.assertIn("Old text.", body)
+        self.assertIn("## Known Issues\n\n- x", body)
+
+    def test_previous_has_blocks(self):
+        self.assertTrue(release.previous_has_blocks(fixture("body_4.0.1.7.md")))
+        self.assertFalse(release.previous_has_blocks("## Known Issues\n\n- a\n"))
+        self.assertFalse(release.previous_has_blocks(""))
+
     def test_assemble_crlf_previous(self):
         prev = fixture("body_4.0.1.7.md").replace("\n", "\r\n")
         body = release.assemble_body(NOTES_4018, prev, False)
@@ -280,6 +302,43 @@ class Cli(unittest.TestCase):
                                 "--file", path], capture_output=True, text=True)
             self.assertEqual(r.returncode, 1)
             self.assertIn("4.0.1.8", r.stderr)  # error message shows expected format
+
+    def _assemble_cli(self, prev_body, notes_text, env=None):
+        import json
+        import subprocess
+        import tempfile
+        script = os.path.join(os.path.dirname(HERE), "release.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            ppath = os.path.join(tmp, "prev.json")
+            npath = os.path.join(tmp, "n.md")
+            with open(ppath, "w", encoding="utf-8") as f:
+                json.dump(rel("4.0.1.7", body=prev_body), f)
+            with open(npath, "w", encoding="utf-8", newline="\n") as f:
+                f.write(notes_text)
+            return subprocess.run(
+                [sys.executable, script, "assemble", "--version", "4.0.1.8",
+                 "--notes", npath, "--previous", ppath, "--prerelease", "false",
+                 "--out", os.path.join(tmp, "b.md")],
+                capture_output=True, env=env)
+
+    def test_cli_assemble_warns_without_blocks(self):
+        r = self._assemble_cli("Some text without any headings\n", NOTES_4018)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(b"::warning::", r.stdout)
+
+    def test_cli_assemble_no_warning_normally(self):
+        r = self._assemble_cli(fixture("body_4.0.1.7.md"), NOTES_4018)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(b"::warning::", r.stdout)
+
+    def test_cli_error_message_on_cp1252_console(self):
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        env.pop("PYTHONUTF8", None)
+        r = self._assemble_cli("", "## wrong heading\n", env=env)
+        self.assertEqual(r.returncode, 1)
+        err = r.stderr.decode("utf-8", "replace")
+        self.assertIn("Error:", err)
+        self.assertNotIn("Traceback", err)
 
     def test_cli_previous_and_title(self):
         import json

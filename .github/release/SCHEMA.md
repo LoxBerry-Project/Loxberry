@@ -12,7 +12,9 @@ English, for LoxBerry users (not for developers).
   all blocks of the previous release below, and "Known Issues" and
   "Migration Notes" at the end, both taken from the previous release.
 - **Known Issues and Migration Notes** are edited by hand in the release
-  draft on GitHub. The next release takes them over from there.
+  draft on GitHub. The next release takes them over from there. Edit them
+  after the last run of "Release vorbereiten": running it again for the same
+  version replaces the draft, and changes made in it are gone.
 
 Do not put the warning, the pre-release hint, older versions, Known Issues or
 Migration Notes into the notes file.

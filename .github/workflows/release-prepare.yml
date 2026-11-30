@@ -48,15 +48,16 @@ jobs:
 
       - name: Only for admins
         run: |
-          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_TRIGGERING_ACTOR/permission" --jq .permission)
           if [ "$perm" != "admin" ]; then
-            echo "::error::$GITHUB_ACTOR has '$perm' access; only owners/admins can prepare a release."
+            echo "::error::$GITHUB_TRIGGERING_ACTOR has '$perm' access; only owners/admins can prepare a release."
             exit 1
           fi
 
       - uses: actions/checkout@v4
         with:
           ref: master
+          fetch-depth: 0
 
       - name: Check version
         id: check
@@ -99,10 +100,16 @@ jobs:
               echo "::error::master moved on while preparing the release - run the workflow again."
               exit 1
             fi
+            sha=$(git rev-parse HEAD)
           else
-            echo "Version is already $VERSION - nothing to commit."
+            # Re-run: keep the draft on the commit that set this version, so
+            # pull requests merged after it are not released by accident.
+            sha=$(git log -1 --format=%H -G "\"Version\" : \"$VERSION\"" -- config/system/general.json.default)
+            echo "Version is already $VERSION (set in ${sha:-?}) - nothing to commit."
+            sha=${sha:-$(git rev-parse HEAD)}
           fi
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "$changed" >> "$GITHUB_OUTPUT"
 
       - name: Remove old draft of this version
         if: steps.check.outputs.replace_draft_id != ''
@@ -127,6 +134,8 @@ jobs:
           URL: ${{ steps.draft.outputs.url }}
           PREVIOUS: ${{ steps.text.outputs.previous }}
           SHA: ${{ steps.bump.outputs.sha }}
+          CHANGED: ${{ steps.bump.outputs.changed }}
+          REPLACED: ${{ steps.check.outputs.replace_draft_id }}
         run: |
           {
             echo "## Draft for $VERSION ($TYP) is ready"
@@ -134,6 +143,12 @@ jobs:
             echo "- Draft: $URL"
             echo "- Commit: \`$SHA\`"
             echo "- Previous release: ${PREVIOUS:-none}"
+            if [ "$CHANGED" != "true" ]; then
+              echo "- Re-run: the version was already set; the draft points to the commit that set it, not to the current master."
+            fi
+            if [ -n "$REPLACED" ]; then
+              echo "- :warning: The previous draft of $VERSION was replaced. Changes made by hand in that draft (e.g. Known Issues) are gone - make them again."
+            fi
             if [ -f "sbin/loxberryupdate/update_v$VERSION.pl" ]; then
               echo "- Update script: \`sbin/loxberryupdate/update_v$VERSION.pl\` exists."
             else

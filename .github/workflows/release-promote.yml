@@ -32,9 +32,9 @@ jobs:
 
       - name: Only for admins
         run: |
-          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          perm=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_TRIGGERING_ACTOR/permission" --jq .permission)
           if [ "$perm" != "admin" ]; then
-            echo "::error::$GITHUB_ACTOR has '$perm' access; only owners/admins can release."
+            echo "::error::$GITHUB_TRIGGERING_ACTOR has '$perm' access; only owners/admins can release."
             exit 1
           fi
 

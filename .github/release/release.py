@@ -19,9 +19,9 @@ HINT = ('> **This is a pre-release.** It is offered only to LoxBerrys set to '
         '"Pre-Release" in the update settings.')
 HINT_RE = re.compile(r"^> (🧪 )?\*\*This is a pre-release\.\*\*")
 HEADING_RE = re.compile(r"^## 🆕 What's New in (\S+) \((.+) Release\)$")
-WHATSNEW_RE = re.compile(r"^## .*What's New in ")
+WHATSNEW_RE = re.compile(r"^## .*What['’]s New in ", re.I)
 OWN_HEADING_RE = re.compile(r"^## 🆕 What's New in (\S+).*$")
-KNOWN_ISSUES_RE = re.compile(r"^## Known Issues")
+TAIL_RE = re.compile(r"^## (Known Issues|Migration Notes)", re.I)
 VERSION_LINE_RE = re.compile(r'^(\s*"Version"\s*:\s*")([^"]*)(")', re.M)
 SEPARATOR = "\n\n---\n\n"
 BOM = chr(0xFEFF)
@@ -154,27 +154,38 @@ def _trim_end(lines):
     return lines
 
 
+def _split_previous(previous_body):
+    """-> (cumulative lines, tail lines) of a previous release text.
+
+    cumulative: from its first "What's New" heading up to the tail.
+    tail: from "## Known Issues" / "## Migration Notes" to the end.
+    """
+    lines = _lf(previous_body or "").split("\n")
+    t = next((i for i, l in enumerate(lines) if TAIL_RE.match(l)), len(lines))
+    start = next((i for i in range(t) if WHATSNEW_RE.match(lines[i])), None)
+    cumulative = []
+    if start is not None:
+        cumulative = lines[start:t]
+        cumulative[0] = OWN_HEADING_RE.sub(r"## What's New in \1", cumulative[0])
+        cumulative = _trim_end(strip_prerelease_hint("\n".join(cumulative)).split("\n"))
+    return cumulative, _trim_end(lines[t:])
+
+
+def previous_has_blocks(previous_body):
+    return bool(_split_previous(previous_body)[0])
+
+
 def assemble_body(notes, previous_body, prerelease):
     new = notes.rstrip("\n")
     if prerelease:
         first, _, rest = new.partition("\n")
         new = first + "\n\n" + HINT + ("\n" + rest if rest else "")
     body = WARNING + "\n\n---\n\n" + new
-
-    if previous_body:
-        lines = _lf(previous_body).split("\n")
-        start = next((i for i, l in enumerate(lines) if WHATSNEW_RE.match(l)), None)
-        if start is not None:
-            ki = next((i for i in range(start, len(lines))
-                       if KNOWN_ISSUES_RE.match(lines[i])), len(lines))
-            cumulative = lines[start:ki]
-            cumulative[0] = OWN_HEADING_RE.sub(r"## What's New in \1", cumulative[0])
-            cumulative = _trim_end(strip_prerelease_hint("\n".join(cumulative)).split("\n"))
-            tail = _trim_end(lines[ki:])
-            if cumulative:
-                body += SEPARATOR + "\n".join(cumulative)
-            if tail:
-                body += SEPARATOR + "\n".join(tail)
+    cumulative, tail = _split_previous(previous_body)
+    if cumulative:
+        body += SEPARATOR + "\n".join(cumulative)
+    if tail:
+        body += SEPARATOR + "\n".join(tail)
     return body + "\n"
 
 
@@ -259,8 +270,12 @@ def main(argv=None):
         elif a.cmd == "assemble":
             notes = validate_notes(_read(a.notes), a.version)
             prev = _previous(a.previous)
-            body = assemble_body(notes, prev["body"] if prev else None,
-                                 a.prerelease == "true")
+            prev_body = prev["body"] if prev else None
+            if prev_body and not previous_has_blocks(prev_body):
+                print(f"::warning::No \"What's New\" heading found in the text of "
+                      f"{prev['tag_name']} - older versions are not carried over. "
+                      f"Check the draft.")
+            body = assemble_body(notes, prev_body, a.prerelease == "true")
             _write(a.out, body)
         elif a.cmd == "promote-check":
             print(f"release_id={promote_check(a.version, _releases(a.releases))}")
