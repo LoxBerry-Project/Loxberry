@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""Helper for the LoxBerry release workflows (.github/workflows/release-*.yml).
+
+All logic that decides something lives here as plain functions, so it can be
+tested without GitHub (see tests/test_release.py). The workflows only fetch
+data with `gh`, call the sub commands below and act on the result.
+
+Sub commands print `key=value` lines meant for $GITHUB_OUTPUT. On a problem
+they print the reason to stderr and exit with 1.
+"""
+import argparse
+import json
+import re
+import sys
+
+WARNING = ("> ⚠️ **NEVER EVER install this upgrade if you do not have a "
+           "WORKING BACKUP of your installation!**")
+HINT = ('> **This is a pre-release.** It is offered only to LoxBerrys set to '
+        '"Pre-Release" in the update settings.')
+HINT_RE = re.compile(r"^> (🧪 )?\*\*This is a pre-release\.\*\*")
+HEADING_RE = re.compile(r"^## 🆕 What's New in (\S+) \((.+) Release\)$")
+WHATSNEW_RE = re.compile(r"^## .*What's New in ")
+OWN_HEADING_RE = re.compile(r"^## 🆕 What's New in (\S+).*$")
+KNOWN_ISSUES_RE = re.compile(r"^## Known Issues")
+VERSION_LINE_RE = re.compile(r'^(\s*"Version"\s*:\s*")([^"]*)(")', re.M)
+SEPARATOR = "\n\n---\n\n"
+BOM = chr(0xFEFF)
+
+
+# --- versions -----------------------------------------------------------
+
+def parse_version(s):
+    """Lax parser for existing tags: '4.0.1.7', 'v3.0.0' -> tuple, else None."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+)*)", (s or "").strip())
+    return tuple(int(p) for p in m.group(1).split(".")) if m else None
+
+
+def parse_strict(s):
+    """Strict parser for a new version: exactly four numbers a.b.c.d."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", s or ""):
+        raise ValueError(f"Version must look like 4.0.1.8 (got '{s}')")
+    return tuple(int(p) for p in s.split("."))
+
+
+def vkey(s):
+    """Comparable key; missing parts count as 0 (4.0.1 == 4.0.1.0)."""
+    v = parse_version(s)
+    if v is None:
+        raise ValueError(f"Not a version: '{s}'")
+    return v + (0,) * max(0, 4 - len(v))
+
+
+def _versioned(releases):
+    for r in releases:
+        if parse_version(r.get("tag_name")) is not None:
+            yield r
+
+
+def check_new_version(new, releases, tags):
+    parse_strict(new)
+    newkey = vkey(new)
+    replace = None
+    for r in _versioned(releases):
+        key = vkey(r["tag_name"])
+        if r.get("draft") and key == newkey:
+            replace = r["id"]
+        elif key >= newkey:
+            kind = "draft" if r.get("draft") else "release"
+            raise ValueError(f"{new} is not higher than existing {kind} {r['tag_name']}")
+    for t in tags:
+        if parse_version(t) is not None and vkey(t) >= newkey:
+            raise ValueError(f"{new} is not higher than existing tag {t}")
+    return {"replace_draft_id": replace}
+
+
+def pick_previous(new, releases):
+    newkey = vkey(new)
+    candidates = [r for r in _versioned(releases)
+                  if not r.get("draft") and vkey(r["tag_name"]) < newkey]
+    return max(candidates, key=lambda r: vkey(r["tag_name"]), default=None)
+
+
+def pick_title(new, previous, given):
+    given = (given or "").strip()
+    if given:
+        return given
+    if previous and vkey(previous["tag_name"])[:3] == vkey(new)[:3] and previous.get("name"):
+        return previous["name"]
+    raise ValueError(f"{new} starts a new series: set the title field "
+                     f"(e.g. 'V{'.'.join(new.split('.')[:3])} Bugfix Release')")
+
+
+def promote_check(version, releases):
+    parse_strict(version)
+    key = vkey(version)
+    found = [r for r in _versioned(releases)
+             if not r.get("draft") and vkey(r["tag_name"]) == key]
+    if not found:
+        raise ValueError(f"No published release {version} (a draft must be published first)")
+    target = found[0]
+    if not target.get("prerelease"):
+        raise ValueError(f"{version} is already a full release")
+    for r in _versioned(releases):
+        if (not r.get("draft") and not r.get("prerelease")
+                and vkey(r["tag_name"]) > key):
+            raise ValueError(f"A higher full release exists already: {r['tag_name']}")
+    return target["id"]
+
+
+# --- files and text -----------------------------------------------------
+
+def bump_version_line(text, new):
+    parse_strict(new)
+    matches = VERSION_LINE_RE.findall(text)
+    if len(matches) != 1:
+        raise ValueError(f'Expected exactly one "Version" line, found {len(matches)}')
+    out = VERSION_LINE_RE.sub(lambda m: m.group(1) + new + m.group(3), text)
+    return out, out != text
+
+
+def _lf(text):
+    return text.lstrip(BOM).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def validate_notes(text, version):
+    text = _lf(text).strip()
+    first = text.split("\n", 1)[0]
+    m = HEADING_RE.match(first)
+    if not m or m.group(1) != version:
+        raise ValueError(
+            f"The notes must start with \"## 🆕 What's New in {version} (<Kind> Release)\""
+            f" — found: \"{first}\"")
+    return text
+
+
+def strip_prerelease_hint(body):
+    out = []
+    skip_blank = False
+    for line in body.split("\n"):
+        if HINT_RE.match(line):
+            skip_blank = True
+            continue
+        if skip_blank and line.strip() == "":
+            skip_blank = False
+            continue
+        skip_blank = False
+        out.append(line)
+    return "\n".join(out)
+
+
+def _trim_end(lines):
+    while lines and lines[-1].strip() in ("", "---"):
+        lines.pop()
+    return lines
+
+
+def assemble_body(notes, previous_body, prerelease):
+    new = notes.rstrip("\n")
+    if prerelease:
+        first, _, rest = new.partition("\n")
+        new = first + "\n\n" + HINT + ("\n" + rest if rest else "")
+    body = WARNING + "\n\n---\n\n" + new
+
+    if previous_body:
+        lines = _lf(previous_body).split("\n")
+        start = next((i for i, l in enumerate(lines) if WHATSNEW_RE.match(l)), None)
+        if start is not None:
+            ki = next((i for i in range(start, len(lines))
+                       if KNOWN_ISSUES_RE.match(lines[i])), len(lines))
+            cumulative = lines[start:ki]
+            cumulative[0] = OWN_HEADING_RE.sub(r"## What's New in \1", cumulative[0])
+            cumulative = _trim_end(strip_prerelease_hint("\n".join(cumulative)).split("\n"))
+            tail = _trim_end(lines[ki:])
+            if cumulative:
+                body += SEPARATOR + "\n".join(cumulative)
+            if tail:
+                body += SEPARATOR + "\n".join(tail)
+    return body + "\n"
+
+
+# --- command line -------------------------------------------------------
+
+def _read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def _write(path, text):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def _releases(path):
+    return [json.loads(l) for l in _read(path).splitlines() if l.strip()]
+
+
+def _tags(path):
+    return [l.strip() for l in _read(path).splitlines() if l.strip()]
+
+
+def _previous(path):
+    return json.loads(_read(path))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("check-version")
+    s.add_argument("--new", required=True)
+    s.add_argument("--releases", required=True)
+    s.add_argument("--tags", required=True)
+
+    s = sub.add_parser("previous")
+    s.add_argument("--new", required=True)
+    s.add_argument("--releases", required=True)
+    s.add_argument("--out", required=True)
+
+    s = sub.add_parser("bump")
+    s.add_argument("--version", required=True)
+    s.add_argument("--file", required=True)
+
+    s = sub.add_parser("title")
+    s.add_argument("--version", required=True)
+    s.add_argument("--previous", required=True)
+    s.add_argument("--given", default="")
+
+    s = sub.add_parser("assemble")
+    s.add_argument("--version", required=True)
+    s.add_argument("--notes", required=True)
+    s.add_argument("--previous", required=True)
+    s.add_argument("--prerelease", choices=("true", "false"), required=True)
+    s.add_argument("--out", required=True)
+
+    s = sub.add_parser("promote-check")
+    s.add_argument("--version", required=True)
+    s.add_argument("--releases", required=True)
+
+    s = sub.add_parser("strip-hint")
+    s.add_argument("--in", dest="inp", required=True)
+    s.add_argument("--out", required=True)
+
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "check-version":
+            r = check_new_version(a.new, _releases(a.releases), _tags(a.tags))
+            print(f"replace_draft_id={r['replace_draft_id'] or ''}")
+        elif a.cmd == "previous":
+            prev = pick_previous(a.new, _releases(a.releases))
+            _write(a.out, json.dumps(prev, ensure_ascii=False))
+            print(f"previous={prev['tag_name'] if prev else ''}")
+        elif a.cmd == "bump":
+            out, changed = bump_version_line(_read(a.file), a.version)
+            if changed:
+                _write(a.file, out)
+            print(f"changed={'true' if changed else 'false'}")
+        elif a.cmd == "title":
+            print(f"title={pick_title(a.version, _previous(a.previous), a.given)}")
+        elif a.cmd == "assemble":
+            notes = validate_notes(_read(a.notes), a.version)
+            prev = _previous(a.previous)
+            body = assemble_body(notes, prev["body"] if prev else None,
+                                 a.prerelease == "true")
+            _write(a.out, body)
+        elif a.cmd == "promote-check":
+            print(f"release_id={promote_check(a.version, _releases(a.releases))}")
+        elif a.cmd == "strip-hint":
+            _write(a.out, strip_prerelease_hint(_lf(_read(a.inp))))
+    except (ValueError, OSError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,306 @@
+"""Tests for .github/release/release.py
+
+Run from the repository root:
+    python3 -m unittest discover -s .github/release/tests -v
+"""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import release  # noqa: E402
+
+WARNING = release.WARNING
+HINT = release.HINT
+
+
+def fixture(name):
+    with open(os.path.join(HERE, "fixtures", name), encoding="utf-8") as f:
+        return f.read()
+
+
+def rel(tag, draft=False, prerelease=False, rid=1, name="", body=""):
+    return {"id": rid, "tag_name": tag, "name": name, "body": body,
+            "draft": draft, "prerelease": prerelease}
+
+
+NOTES_4018 = (
+    "## 🆕 What's New in 4.0.1.8 (Bugfix Release)\n"
+    "\n"
+    "This bugfix release does things. It also contains all changes of 4.0.1.7 "
+    "and the releases before, listed further below.\n"
+    "\n"
+    "### UI (LoxBerry Design System)\n"
+    "\n"
+    "- **Theme color**: the browser bar follows the theme (#1636)\n"
+)
+
+
+class ParseVersion(unittest.TestCase):
+    def test_parse_strict_rejects(self):
+        for bad in ("4.0.1", "v4.0.1.8", "4.0.1.8-beta", "", "4.0.1.8.1"):
+            with self.assertRaises(ValueError, msg=bad):
+                release.parse_strict(bad)
+        self.assertEqual(release.parse_strict("4.0.1.8"), (4, 0, 1, 8))
+
+    def test_parse_version_lax(self):
+        self.assertEqual(release.parse_version("v3.0.0"), (3, 0, 0))
+        self.assertEqual(release.parse_version("4.0.1.7"), (4, 0, 1, 7))
+        self.assertIsNone(release.parse_version("pr-assets"))
+        self.assertIsNone(release.parse_version("latest"))
+
+    def test_compare_different_length(self):
+        # 4.0.1 (three parts) counts as 4.0.1.0
+        self.assertTrue(release.vkey("4.0.1.1") > release.vkey("4.0.1"))
+        self.assertTrue(release.vkey("4.0.1") == release.vkey("4.0.1.0"))
+
+
+class CheckNewVersion(unittest.TestCase):
+    def test_versions_skip_non_numeric(self):
+        tags = ["pr-assets", "latest", "v3.0.0", "4.0.1.7"]
+        self.assertEqual(release.check_new_version("4.0.1.8", [], tags),
+                         {"replace_draft_id": None})
+        with self.assertRaises(ValueError):
+            release.check_new_version("4.0.1.7", [], tags)
+
+    def test_check_lower_than_release(self):
+        releases = [rel("4.0.1.7", prerelease=True)]
+        with self.assertRaises(ValueError):
+            release.check_new_version("4.0.1.6", releases, [])
+
+    def test_check_lower_than_draft(self):
+        releases = [rel("4.0.1.9", draft=True)]
+        with self.assertRaises(ValueError):
+            release.check_new_version("4.0.1.8", releases, [])
+
+    def test_check_rejects_bad_format(self):
+        with self.assertRaises(ValueError):
+            release.check_new_version("4.0.1", [], [])
+
+    def test_rerun_same_version_draft(self):
+        releases = [rel("4.0.1.7"), rel("4.0.1.8", draft=True, rid=42)]
+        self.assertEqual(release.check_new_version("4.0.1.8", releases, ["4.0.1.7"]),
+                         {"replace_draft_id": 42})
+
+    def test_rerun_same_version_published(self):
+        releases = [rel("4.0.1.8", prerelease=True, rid=42)]
+        with self.assertRaises(ValueError):
+            release.check_new_version("4.0.1.8", releases, ["4.0.1.8"])
+
+
+class PickPrevious(unittest.TestCase):
+    def test_pick_previous(self):
+        releases = [rel("4.0.1.5", rid=5), rel("4.0.1.7", prerelease=True, rid=7),
+                    rel("4.0.1.9", draft=True, rid=9), rel("pr-assets", rid=99)]
+        self.assertEqual(release.pick_previous("4.0.1.8", releases)["id"], 7)
+        self.assertIsNone(release.pick_previous("4.0.1.8", []))
+
+    def test_pick_previous_across_series(self):
+        releases = [rel("4.0.1.7", prerelease=True, rid=7)]
+        self.assertEqual(release.pick_previous("4.0.2.0", releases)["id"], 7)
+
+
+class BumpVersionLine(unittest.TestCase):
+    TEXT = ('{\n   "Base" : {\n      "Clouddnsuri" : "dns.loxonecloud.com",\n'
+            '      "Version" : "4.0.1.7"\n   },\n   "Mqtt" : {\n'
+            '      "Gatewayversion" : 1\n   }\n}\n')
+
+    def test_bump_line(self):
+        out, changed = release.bump_version_line(self.TEXT, "4.0.1.8")
+        self.assertTrue(changed)
+        self.assertEqual(out, self.TEXT.replace('"4.0.1.7"', '"4.0.1.8"'))
+        again, changed2 = release.bump_version_line(out, "4.0.1.8")
+        self.assertFalse(changed2)
+        self.assertEqual(again, out)
+
+    def test_bump_needs_exactly_one_line(self):
+        doubled = self.TEXT.replace('"Gatewayversion" : 1', '"Version" : "1.0"')
+        with self.assertRaises(ValueError):
+            release.bump_version_line(doubled, "4.0.1.8")
+        with self.assertRaises(ValueError):
+            release.bump_version_line("{}\n", "4.0.1.8")
+
+    def test_bump_real_file(self):
+        path = os.path.join(HERE, "..", "..", "..", "config", "system",
+                            "general.json.default")
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        out, changed = release.bump_version_line(text, "9.9.9.9")
+        self.assertTrue(changed)
+        diff = [(a, b) for a, b in zip(text.split("\n"), out.split("\n")) if a != b]
+        self.assertEqual(len(diff), 1)
+        self.assertEqual(diff[0][1], '      "Version" : "9.9.9.9"')
+
+
+class ValidateNotes(unittest.TestCase):
+    def test_validate_notes_crlf_bom(self):
+        raw = release.BOM + "## 🆕 What's New in 4.0.1.8 (Bugfix Release)\r\n\r\nText\r\n\r\n"
+        out = release.validate_notes(raw, "4.0.1.8")
+        self.assertEqual(out, "## 🆕 What's New in 4.0.1.8 (Bugfix Release)\n\nText")
+
+    def test_validate_notes_leading_blank_lines(self):
+        out = release.validate_notes("\n\n" + NOTES_4018, "4.0.1.8")
+        self.assertTrue(out.startswith("## 🆕 What's New in 4.0.1.8"))
+
+    def test_validate_notes_wrong_heading(self):
+        with self.assertRaises(ValueError):
+            release.validate_notes(NOTES_4018, "4.0.1.9")
+        with self.assertRaises(ValueError):
+            release.validate_notes("## What's New in 4.0.1.8\n\nx", "4.0.1.8")
+        with self.assertRaises(ValueError):
+            release.validate_notes("", "4.0.1.8")
+
+
+class AssembleBody(unittest.TestCase):
+    def test_assemble_prerelease_from_4017(self):
+        body = release.assemble_body(NOTES_4018, fixture("body_4.0.1.7.md"), True)
+        lines = body.split("\n")
+        self.assertEqual(lines[0], WARNING)
+        self.assertEqual(lines[1:4], ["", "---", ""])
+        self.assertEqual(lines[4], "## 🆕 What's New in 4.0.1.8 (Bugfix Release)")
+        self.assertEqual(lines[5:7], ["", HINT])
+        self.assertEqual(body.count("This is a pre-release"), 1)
+        self.assertIn("\n## What's New in 4.0.1.7\n", body)
+        self.assertNotIn("What's New in 4.0.1.7 (", body)
+        self.assertIn("\n## What's New in 4.0.1.6\n", body)
+        self.assertEqual(body.count("## Known Issues"), 1)
+        self.assertEqual(body.count("## Migration Notes"), 1)
+        self.assertLess(body.index("## What's New in 4.0.1.0"), body.index("## Known Issues"))
+        self.assertTrue(body.endswith("\n"))
+        self.assertFalse(body.endswith("\n\n"))
+        self.assertEqual(body.count("NEVER EVER"), 1)
+
+    def test_assemble_release_no_hint(self):
+        body = release.assemble_body(NOTES_4018, fixture("body_4.0.1.7.md"), False)
+        self.assertNotIn("This is a pre-release", body)
+        self.assertNotIn(HINT, body)
+
+    def test_assemble_separators(self):
+        body = release.assemble_body(NOTES_4018, fixture("body_4.0.1.7.md"), False)
+        self.assertIn("(#1636)\n\n---\n\n## What's New in 4.0.1.7\n", body)
+        self.assertNotIn("---\n\n---", body)
+
+    def test_previous_without_known_issues(self):
+        prev = (WARNING + "\n\n---\n\n## 🆕 What's New in 4.0.1.7 (Bugfix Release)\n\n"
+                + HINT + "\n\nOld text.\n\n---\n")
+        body = release.assemble_body(NOTES_4018, prev, False)
+        self.assertNotIn("Known Issues", body)
+        self.assertTrue(body.endswith("Old text.\n"))
+        self.assertNotIn("This is a pre-release", body)
+
+    def test_assemble_without_previous(self):
+        body = release.assemble_body(NOTES_4018, None, True)
+        self.assertEqual(body, WARNING + "\n\n---\n\n"
+                         + NOTES_4018.split("\n", 1)[0] + "\n\n" + HINT + "\n"
+                         + NOTES_4018.split("\n", 1)[1])
+
+    def test_assemble_4015(self):
+        body = release.assemble_body(
+            NOTES_4018.replace("4.0.1.8", "4.0.0.16"), fixture("body_4.0.0.15.md"), False)
+        self.assertNotIn("See what's new", body)
+        self.assertNotIn("This is a major release with significant changes", body)
+        self.assertIn("\n## What's New in 4.0.0.15\n", body)
+        self.assertIn("\n## 🚀 What's New in V4.0.0\n", body)
+        self.assertEqual(body.count("## Known Issues"), 1)
+
+    def test_assemble_crlf_previous(self):
+        prev = fixture("body_4.0.1.7.md").replace("\n", "\r\n")
+        body = release.assemble_body(NOTES_4018, prev, False)
+        self.assertNotIn("\r", body)
+
+
+class StripHint(unittest.TestCase):
+    def test_strip_hint_both_variants(self):
+        text = ("## A\n\n" + HINT + "\n\nText\n\n"
+                "> 🧪 **This is a pre-release.** Old wording.\n\nMore\n"
+                "> Keep this quote\n")
+        out = release.strip_prerelease_hint(text)
+        self.assertEqual(out, "## A\n\nText\n\nMore\n> Keep this quote\n")
+
+
+class PickTitle(unittest.TestCase):
+    def test_pick_title(self):
+        prev = rel("4.0.1.7", name="V4.0.1 Bugfix Release")
+        self.assertEqual(release.pick_title("4.0.1.8", prev, ""), "V4.0.1 Bugfix Release")
+        self.assertEqual(release.pick_title("4.0.1.8", prev, "  Custom  "), "Custom")
+        with self.assertRaises(ValueError):
+            release.pick_title("4.0.2.0", prev, "")
+        with self.assertRaises(ValueError):
+            release.pick_title("4.0.2.0", None, " ")
+        self.assertEqual(release.pick_title("4.0.2.0", None, "V4.0.2 Bugfix Release"),
+                         "V4.0.2 Bugfix Release")
+
+
+class PromoteCheck(unittest.TestCase):
+    def test_promote_check_ok(self):
+        releases = [rel("4.0.1.5", rid=5), rel("4.0.1.7", prerelease=True, rid=7)]
+        self.assertEqual(release.promote_check("4.0.1.7", releases), 7)
+
+    def test_promote_check_draft_only(self):
+        with self.assertRaises(ValueError):
+            release.promote_check("4.0.1.8", [rel("4.0.1.8", draft=True, prerelease=True)])
+
+    def test_promote_check_already_stable(self):
+        with self.assertRaises(ValueError):
+            release.promote_check("4.0.1.5", [rel("4.0.1.5")])
+
+    def test_promote_check_missing(self):
+        with self.assertRaises(ValueError):
+            release.promote_check("4.0.1.8", [rel("4.0.1.7")])
+
+    def test_promote_check_higher_stable(self):
+        releases = [rel("4.0.1.6", prerelease=True, rid=6), rel("4.0.1.7", rid=7)]
+        with self.assertRaises(ValueError):
+            release.promote_check("4.0.1.6", releases)
+
+    def test_promote_check_higher_prerelease_ok(self):
+        releases = [rel("4.0.1.7", prerelease=True, rid=7),
+                    rel("4.0.1.8", prerelease=True, rid=8)]
+        self.assertEqual(release.promote_check("4.0.1.7", releases), 7)
+
+
+class Cli(unittest.TestCase):
+    def test_cli_bump_and_error_exit(self):
+        import subprocess
+        import tempfile
+        script = os.path.join(os.path.dirname(HERE), "release.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "g.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(BumpVersionLine.TEXT)
+            r = subprocess.run([sys.executable, script, "bump", "--version", "4.0.1.8",
+                                "--file", path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), "changed=true")
+            with open(path, encoding="utf-8", newline="") as f:
+                self.assertIn('"Version" : "4.0.1.8"', f.read())
+            r = subprocess.run([sys.executable, script, "bump", "--version", "4.0.1",
+                                "--file", path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("4.0.1.8", r.stderr)  # error message shows expected format
+
+    def test_cli_previous_and_title(self):
+        import json
+        import subprocess
+        import tempfile
+        script = os.path.join(os.path.dirname(HERE), "release.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            rpath = os.path.join(tmp, "r.ndjson")
+            with open(rpath, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(rel("4.0.1.7", prerelease=True, rid=7,
+                                       name="V4.0.1 Bugfix Release")) + "\n\n")
+            ppath = os.path.join(tmp, "prev.json")
+            r = subprocess.run([sys.executable, script, "previous", "--new", "4.0.1.8",
+                                "--releases", rpath, "--out", ppath],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            r = subprocess.run([sys.executable, script, "title", "--version", "4.0.1.8",
+                                "--previous", ppath, "--given", ""],
+                               capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "title=V4.0.1 Bugfix Release")
+
+
+if __name__ == "__main__":
+    unittest.main()
