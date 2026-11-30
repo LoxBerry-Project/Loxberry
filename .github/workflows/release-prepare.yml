@@ -88,6 +88,14 @@ jobs:
             --notes ".github/release/notes/$VERSION.md" --previous "$RUNNER_TEMP/prev.json" \
             --prerelease "$pre" --out "$RUNNER_TEMP/body.md"
 
+      - name: Numbering hints
+        env:
+          PRE: ${{ steps.text.outputs.prerelease }}
+        run: |
+          python3 "$TOOL" hints --version "$VERSION" --releases "$RUNNER_TEMP/releases.ndjson" \
+            --notes ".github/release/notes/$VERSION.md" --prerelease "$PRE" > "$RUNNER_TEMP/hints.md"
+          while IFS= read -r line; do echo "::notice title=Numbering::${line#- }"; done < "$RUNNER_TEMP/hints.md"
+
       - name: Set version in general.json.default
         id: bump
         run: |
@@ -153,6 +161,13 @@ jobs:
               echo "- Update script: \`sbin/loxberryupdate/update_v$VERSION.pl\` exists."
             else
               echo "- Update script: none for $VERSION (\`sbin/loxberryupdate/update_v$VERSION.pl\`). Fine if nothing has to run on the LoxBerry during the update."
+            fi
+            echo
+            if [ -s "$RUNNER_TEMP/hints.md" ]; then
+              echo
+              echo "### Numbering (hints only, see .github/release/SCHEMA.md)"
+              echo
+              cat "$RUNNER_TEMP/hints.md"
             fi
             echo
             echo "Check the text, edit Known Issues / Migration Notes if needed, then **Publish release**."

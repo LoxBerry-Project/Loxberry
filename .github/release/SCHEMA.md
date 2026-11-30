@@ -19,6 +19,28 @@ English, for LoxBerry users (not for developers).
 Do not put the warning, the pre-release hint, older versions, Known Issues or
 Migration Notes into the notes file.
 
+## Version numbers
+
+LoxBerry numbers versions `a.b.c.d`
+([wiki: Die Versionen des LoxBerry](https://wiki.loxberry.de/installation_von_loxberry/die_versionen_des_loxberry/start),
+[LoxBerry Update](https://wiki.loxberry.de/haufig_gestellte_fragen_faq/loxberry_update)):
+
+| Part | Meaning | Example |
+|---|---|---|
+| `a` | major release, new image | `5.0.0` |
+| `b` | minor release, bigger features; even = stable, odd = testing | `4.2.0` |
+| `c` | bugfix series, update only | `4.0.2` |
+| `d` | build within the series, counts up from 0 | `4.0.1.0` … `4.0.1.8` |
+
+- The first build of a series may also be written with three numbers (`4.1.0`).
+- A pre-release becomes the release with the **same** number
+  (workflow "Release freigeben"); there is no renumbering.
+- The workflow "Release vorbereiten" checks only that the version is higher
+  than everything before. It does not enforce the rest, but lists hints in
+  its summary (build number skipped, new series not starting at 0, bugfix
+  series skipped, odd minor number, heading kind) and names the next build
+  when a version is too low.
+
 ## The notes file
 
 ```markdown

@@ -267,6 +267,69 @@ class PickTitle(unittest.TestCase):
                 release.pick_title(new, prev, "")
 
 
+REAL_LIKE = [rel("4.0.0.15", rid=15), rel("4.0.1.0", prerelease=True, rid=10),
+             rel("4.0.1.5", rid=5), rel("4.0.1.7", prerelease=True, rid=7),
+             rel("4.0.1.9", draft=True, rid=9), rel("pr-assets", rid=99)]
+
+
+class Numbering(unittest.TestCase):
+    def test_suggest_next_build(self):
+        self.assertEqual(release.suggest_next(REAL_LIKE[:4]), "4.0.1.8")
+        self.assertEqual(release.suggest_next(REAL_LIKE), "4.0.1.10")  # drafts count
+        self.assertEqual(release.suggest_next([rel("4.1.0")]), "4.1.0.1")
+        self.assertIsNone(release.suggest_next([]))
+
+    def test_check_error_names_suggestion(self):
+        with self.assertRaises(ValueError) as cm:
+            release.check_new_version("4.0.1.6", REAL_LIKE[:4], [])
+        self.assertIn("4.0.1.8", str(cm.exception))
+
+    def hints(self, new, kind="Bugfix", prerelease=True, releases=None):
+        return release.numbering_hints(new, REAL_LIKE[:4] if releases is None else releases,
+                                       kind, prerelease)
+
+    def test_hints_none_for_next_build(self):
+        self.assertEqual(self.hints("4.0.1.8"), [])
+
+    def test_hints_none_for_clean_new_series(self):
+        self.assertEqual(self.hints("4.0.2.0"), [])
+        self.assertEqual(self.hints("4.0.2"), [])
+        self.assertEqual(self.hints("4.2.0.0", kind="Minor"), [])
+        self.assertEqual(self.hints("5.0.0", kind="Major"), [])
+
+    def test_hint_build_gap(self):
+        h = self.hints("4.0.1.9")
+        self.assertEqual(len(h), 1)
+        self.assertIn("4.0.1.7", h[0])
+        self.assertIn("4.0.1.8", h[0])
+
+    def test_hint_new_series_not_at_zero(self):
+        h = self.hints("4.0.2.3")
+        self.assertEqual(len(h), 1)
+        self.assertIn("4.0.2.0", h[0])
+
+    def test_hint_skipped_bugfix_series(self):
+        h = self.hints("4.0.3.0")
+        self.assertEqual(len(h), 1)
+        self.assertIn("4.0.2", h[0])
+
+    def test_hint_odd_minor(self):
+        pre = self.hints("4.1.0.0", kind="Minor", prerelease=True)
+        full = self.hints("4.1.0.0", kind="Minor", prerelease=False)
+        self.assertEqual(len(pre), 1)
+        self.assertIn("testing", pre[0].lower())
+        self.assertEqual(len(full), 1)
+        self.assertIn("full release", full[0])
+
+    def test_hint_kind_mismatch(self):
+        h = self.hints("4.0.1.8", kind="Feature")
+        self.assertEqual(len(h), 1)
+        self.assertIn("Bugfix", h[0])
+
+    def test_hints_first_release_ever(self):
+        self.assertEqual(self.hints("1.0.0.0", kind="Major", releases=[]), [])
+
+
 class PromoteCheck(unittest.TestCase):
     def test_promote_check_ok(self):
         releases = [rel("4.0.1.5", rid=5), rel("4.0.1.7", prerelease=True, rid=7)]
@@ -351,6 +414,26 @@ class Cli(unittest.TestCase):
         err = r.stderr.decode("utf-8", "replace")
         self.assertIn("Error:", err)
         self.assertNotIn("Traceback", err)
+
+    def test_cli_hints(self):
+        import json
+        import subprocess
+        import tempfile
+        script = os.path.join(os.path.dirname(HERE), "release.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            rpath = os.path.join(tmp, "r.ndjson")
+            with open(rpath, "w", encoding="utf-8", newline="\n") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in REAL_LIKE[:4]))
+            npath = os.path.join(tmp, "n.md")
+            with open(npath, "w", encoding="utf-8", newline="\n") as f:
+                f.write(NOTES_4018.replace("4.0.1.8", "4.0.1.9"))
+            args = [sys.executable, script, "hints", "--version", "4.0.1.9",
+                    "--releases", rpath, "--notes", npath, "--prerelease", "true"]
+            r = subprocess.run(args, capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = r.stdout.decode("utf-8")
+            self.assertTrue(out.startswith("- "), out)
+            self.assertIn("4.0.1.8", out)
 
     def test_cli_previous_and_title(self):
         import json

@@ -64,16 +64,17 @@ def check_new_version(new, releases, tags):
     parse_strict(new)
     newkey = vkey(new)
     replace = None
+    hint = f" - the next build would be {suggest_next(releases, tags)}"
     for r in _versioned(releases):
         key = vkey(r["tag_name"])
         if r.get("draft") and key == newkey:
             replace = r["id"]
         elif key >= newkey:
             kind = "draft" if r.get("draft") else "release"
-            raise ValueError(f"{new} is not higher than existing {kind} {r['tag_name']}")
+            raise ValueError(f"{new} is not higher than existing {kind} {r['tag_name']}{hint}")
     for t in tags:
         if parse_version(t) is not None and vkey(t) >= newkey:
-            raise ValueError(f"{new} is not higher than existing tag {t}")
+            raise ValueError(f"{new} is not higher than existing tag {t}{hint}")
     return {"replace_draft_id": replace}
 
 
@@ -82,6 +83,57 @@ def pick_previous(new, releases):
     candidates = [r for r in _versioned(releases)
                   if not r.get("draft") and vkey(r["tag_name"]) < newkey]
     return max(candidates, key=lambda r: vkey(r["tag_name"]), default=None)
+
+
+def _vstr(key):
+    return ".".join(str(n) for n in key)
+
+
+def suggest_next(releases, tags=()):
+    """Next build after the highest existing version (drafts and tags count)."""
+    keys = [vkey(r["tag_name"]) for r in _versioned(releases)]
+    keys += [vkey(t) for t in tags if parse_version(t) is not None]
+    if not keys:
+        return None
+    a, b, c, d = max(keys)[:4]
+    return _vstr((a, b, c, d + 1))
+
+
+def numbering_hints(new, releases, kind, prerelease):
+    """Hints (never errors) on how `new` fits the LoxBerry numbering a.b.c.d.
+
+    a = major, b = minor (even: stable, odd: testing), c = bugfix series,
+    d = build within the series (wiki "Die Versionen des LoxBerry").
+    """
+    key = vkey(new)
+    a, b, c, d = key[:4]
+    others = [vkey(r["tag_name"]) for r in _versioned(releases)]
+    others = [k for k in others if k != key]
+    hints = []
+    series = [k for k in others if k[:3] == key[:3]]
+    if series:
+        last = max(series)
+        if d != last[3] + 1:
+            hints.append(f"Build number: the last build of series {_vstr(key[:3])} is "
+                         f"{_vstr(last)}; the next build would be {_vstr(last[:3] + (last[3] + 1,))}.")
+    else:
+        if d != 0:
+            hints.append(f"A new series usually starts with build 0: "
+                         f"{_vstr(key[:3] + (0,))} (or {_vstr(key[:3])}).")
+        same_minor = [k[2] for k in others if k[:2] == key[:2]]
+        if same_minor and c > max(same_minor) + 1:
+            skipped = _vstr((a, b, max(same_minor) + 1))
+            hints.append(f"Series {skipped} is skipped; the next bugfix series would be {skipped}.0.")
+    if b % 2 == 1:
+        text = (f"Odd minor number ({a}.{b}): a testing series in the LoxBerry numbering, "
+                f"usually published as pre-release only.")
+        if not prerelease:
+            text += " This run prepares a full release for everybody."
+        hints.append(text)
+    if c > 0 and kind and kind != "Bugfix":
+        hints.append(f"Builds of a bugfix series (third number > 0) are usually "
+                     f"\"(Bugfix Release)\"; the notes say \"({kind} Release)\".")
+    return hints
 
 
 def pick_title(new, previous, given):
@@ -258,6 +310,12 @@ def main(argv=None):
     s.add_argument("--in", dest="inp", required=True)
     s.add_argument("--out", required=True)
 
+    s = sub.add_parser("hints", help="numbering hints as a Markdown list (never fails on hints)")
+    s.add_argument("--version", required=True)
+    s.add_argument("--releases", required=True)
+    s.add_argument("--notes", required=True)
+    s.add_argument("--prerelease", choices=("true", "false"), required=True)
+
     a = p.parse_args(argv)
     try:
         if a.cmd == "check-version":
@@ -288,6 +346,12 @@ def main(argv=None):
             print(f"release_id={promote_check(a.version, _releases(a.releases))}")
         elif a.cmd == "strip-hint":
             _write(a.out, strip_prerelease_hint(_lf(_read(a.inp))))
+        elif a.cmd == "hints":
+            notes = validate_notes(_read(a.notes), a.version)
+            kind = HEADING_RE.match(notes.split("\n", 1)[0]).group(2)
+            for h in numbering_hints(a.version, _releases(a.releases), kind,
+                                     a.prerelease == "true"):
+                print(f"- {h}")
     except (ValueError, OSError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
