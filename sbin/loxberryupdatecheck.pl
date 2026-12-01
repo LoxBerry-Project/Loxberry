@@ -324,7 +324,7 @@ sub check_releases
 
 	my ($querytype, $currversion) = @_;
 	my $endpoint = 'https://api.github.com';
-	my $resource = '/repos/mschlenstedt/Loxberry/releases';
+	my $resource = '/repos/LoxBerry-Project/Loxberry/releases';
 	
 	LOGINF "Checking for releases from $endpoint$resource";
 	my $release_version;
@@ -573,11 +573,11 @@ sub check_commits
 {
 	my ($querytype, $currversion) = @_;
 	my $endpoint = 'https://api.github.com';
-	my $resource = '/repos/mschlenstedt/Loxberry/commits';
+	my $resource = '/repos/LoxBerry-Project/Loxberry/commits';
 	# $branch is taken from {Update}->{Branch} or commandline parameter
 	
 	# Download URL of latest commit 
-	my $release_url = "https://github.com/mschlenstedt/Loxberry/archive/" . uri_escape($branch) . ".zip";
+	my $release_url = "https://github.com/LoxBerry-Project/Loxberry/archive/" . uri_escape($branch) . ".zip";
 	my $download_file = "$download_path/$branch.zip";
 	
 	LOGINF "Checking for commits from $endpoint$resource";
@@ -1003,7 +1003,7 @@ sub prepare_update
 sub update_loxberryupdatecheck
 {
 	
-	my $selfurl_check = "https://raw.githubusercontent.com/mschlenstedt/Loxberry/$branch/sbin/loxberryupdatecheck.pl";
+	my $selfurl_check = "https://raw.githubusercontent.com/LoxBerry-Project/Loxberry/$branch/sbin/loxberryupdatecheck.pl";
 	my $localtmpdir = "/tmp";
 	my $errors = 0;
 	
