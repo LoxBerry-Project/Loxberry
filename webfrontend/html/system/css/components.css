@@ -937,6 +937,7 @@ button.lb-btn-danger:hover {
 	z-index: 1000;
 	scrollbar-width: thin;
 	scrollbar-color: rgba(255,255,255,.1) transparent;
+	scrollbar-color: color-mix(in srgb, var(--lb-sidebar-text) 35%, transparent) transparent;
 }
 .lb-sidebar,
 .lb-sidebar * {
@@ -1546,6 +1547,10 @@ body.nav-mode-tabbar #footerLBStatusbar {
 	max-height: calc(100vh - 80px - env(safe-area-inset-bottom, 0px));
 	max-height: calc(100dvh - var(--lb-tabbar-height, calc(56px + env(safe-area-inset-bottom, 0px))) - 16px);
 	overscroll-behavior: contain;
+	/* slim themed scrollbar instead of the light OS default on a dark popup */
+	scrollbar-width: thin;
+	scrollbar-color: rgba(128,128,128,.5) transparent;
+	scrollbar-color: color-mix(in srgb, var(--lb-sidebar-text) 35%, transparent) transparent;
 	overflow-y: auto;
 	z-index: 1101;
 	background: var(--lb-sidebar-bg);
@@ -1628,6 +1633,14 @@ body.nav-mode-tabbar .lb-tab-popup.open {
 	opacity: 1;
 }
 
+
+
+/* Page scrollbar: slim, rounded, follows the theme (glass is dark) */
+html {
+	scrollbar-width: thin;
+	scrollbar-color: rgba(128,128,128,.5) transparent;
+	scrollbar-color: color-mix(in srgb, var(--lb-text-muted) 70%, transparent) transparent;
+}
 
 
 /* ============================================================
