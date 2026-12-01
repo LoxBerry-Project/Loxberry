@@ -1533,10 +1533,19 @@ body.nav-mode-tabbar #footerLBStatusbar {
 	position: fixed;
 	bottom: 64px;
 	bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+	/* Measured tab-bar height (set by lb_updateTabbarHeight() in pageend.html;
+	   already includes the safe-area padding). The bar grows when a label
+	   wraps, so a fixed 64px let the popup overlap it. */
+	bottom: calc(var(--lb-tabbar-height, calc(56px + env(safe-area-inset-bottom, 0px))) + 8px);
 	left: 8px; /* fallback; overridden inline by positionTabPopup() in pagestart.html */
 	width: 320px;
 	max-width: calc(100vw - 16px);
+	/* 100vh on mobile is the *large* viewport (browser bars hidden), so a long
+	   plugin list pushed the popup's top under Chrome's address bar and the
+	   first entries became unreachable. dvh = the area actually visible. */
 	max-height: calc(100vh - 80px - env(safe-area-inset-bottom, 0px));
+	max-height: calc(100dvh - var(--lb-tabbar-height, calc(56px + env(safe-area-inset-bottom, 0px))) - 16px);
+	overscroll-behavior: contain;
 	overflow-y: auto;
 	z-index: 1101;
 	background: var(--lb-sidebar-bg);
@@ -1555,6 +1564,11 @@ body.nav-mode-tabbar #footerLBStatusbar {
 	letter-spacing: 1.2px;
 	color: var(--lb-sidebar-section);
 	font-family: var(--lb-font);
+	/* keep the heading visible while a long list scrolls underneath */
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: var(--lb-sidebar-bg);
 }
 
 .lb-tab-popup-list {
