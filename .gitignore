@@ -4,6 +4,7 @@ config/system/general.json
 config/system/mail.cfg
 config/system/mail.json
 config/system/telegram.json
+config/system/apache-session.key
 
 # Planning and project files
 .planning/

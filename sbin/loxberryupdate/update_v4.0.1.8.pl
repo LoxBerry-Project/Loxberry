@@ -181,6 +181,48 @@ if ( $gwversion ne '2' ) {
 	}
 }
 
+# ---------------------------------------------------------------------------
+# Login page for the web interface instead of the browser's Basic auth popup
+#
+# system/apache2/conf-available/loxberry-formlogin.conf switches requests
+# without an Authorization header to mod_auth_form (/system/login.cgi).
+# Requests that send credentials themselves (Miniserver, scripts, plugins)
+# keep using Basic auth. system/ is excluded from rsync, so the file is copied
+# explicitly. If the modules cannot be enabled or configtest fails, the conf
+# is disabled again - webfrontend/htmlauth/.htaccess then keeps Basic auth.
+# ---------------------------------------------------------------------------
+LOGINF "Enabling the login page of the web interface...";
+copy_to_loxberry('/system/apache2/conf-available/loxberry-formlogin.conf');
+
+my ($flmodexit)  = execute( command => "a2enmod -q request session session_cookie session_crypto auth_form 2>&1", log => $log );
+my ($flconfexit) = execute( command => "a2enconf -q loxberry-formlogin 2>&1", log => $log );
+my ($fltestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
+
+if ( $flmodexit != 0 or $flconfexit != 0 or $fltestexit != 0 ) {
+	LOGWARN "The login page could not be enabled - the web interface keeps the Basic auth popup.";
+	execute( command => "a2disconf -q loxberry-formlogin 2>&1", log => $log, ignoreerrors => 1 );
+	my ($flretestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
+	if ( $flretestexit != 0 ) {
+		LOGERR "Apache configtest still fails after disabling the login page - Apache is not reloaded.";
+		$errors++;
+	}
+} elsif ( system("systemctl is-active --quiet apache2.service") != 0 ) {
+	LOGINF "Apache is not running - the login page is active with its next start.";
+} else {
+	# New modules need a restart; an update started from the WebUI keeps running
+	# (its browser still sends the Basic credentials, which stay valid).
+	execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
+	sleep(2);
+	if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
+		LOGOK "Apache restarted - the login page is active.";
+	} else {
+		LOGERR "Apache is not running after enabling the login page - disabling it again...";
+		execute( command => "a2disconf -q loxberry-formlogin 2>&1", log => $log, ignoreerrors => 1 );
+		execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
+		$errors++;
+	}
+}
+
 LOGOK "Update script $0 finished." if ($errors == 0);
 LOGERR "Update script $0 finished with errors." if ($errors != 0);
 
