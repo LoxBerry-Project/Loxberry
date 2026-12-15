@@ -18,10 +18,11 @@ my $cgi = CGI->new;
 
 # Apache appends the requested page as req=<path>&qs=<query string>. Its
 # escape() only encodes '%' and a few other characters, not '&' and '=', so
-# the query string of the requested page is everything after "&qs=".
+# the query string of the requested page is everything after "&qs=". A '+' is
+# not encoded either and has to stay a '+', so only %XX is decoded here.
 my ( $req, $qs ) = ( '', '' );
 if ( ( $ENV{QUERY_STRING} // '' ) =~ /^req=([^&]*)&qs=(.*)$/s ) {
-	( $req, $qs ) = ( CGI::unescape($1), CGI::unescape($2) );
+	( $req, $qs ) = ( pct_decode($1), pct_decode($2) );
 }
 
 my $failed = 0;
@@ -31,7 +32,7 @@ if ( $req =~ m{^/(?:admin|auth)/dologin$} ) {
 	# Apache sent us back from the login handler: wrong username or password.
 	# The page that was requested originally travels in t=
 	$failed = 1;
-	$target = CGI->new($qs)->param('t') // '';
+	$target = $qs =~ /(?:^|&)t=([^&]*)/ ? pct_decode($1) : '';
 } elsif ( $req ne '' ) {
 	$target = $req . ( $qs ne '' ? "?$qs" : '' );
 }
@@ -80,4 +81,11 @@ sub target_ok
 	return 0 if $t =~ m{[\x00-\x1f\\]};
 	return 0 if $t =~ m{^/(?:admin|auth)/(?:dologin|logout)(?:$|\?)};
 	return 1;
+}
+
+sub pct_decode
+{
+	my ($s) = @_;
+	$s =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+	return $s;
 }
