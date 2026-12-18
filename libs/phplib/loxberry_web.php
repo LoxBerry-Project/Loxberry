@@ -162,7 +162,9 @@ class LBWeb
 					'HELPLINK' => $helpurl,
 		//			'HELPTEXT' => $helptext,
 					'PAGE' => $page,
-					'LANG' => $lang
+					'LANG' => $lang,
+					// Signed in via the login page (not Basic auth, not a local request): show the logout button
+					'FORMLOGIN' => (isset($_SERVER['AUTH_TYPE']) && strtolower($_SERVER['AUTH_TYPE']) == 'form') ? 1 : 0
 					));
 		
 		$syslang = LBSystem::readlanguage($pageobj, "language.ini", True);

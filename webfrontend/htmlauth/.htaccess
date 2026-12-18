@@ -1,7 +1,11 @@
-AuthType Basic
 AuthName "Loxberry Administration"
 AuthUserFile ${LBHOMEDIR}/config/system/htusers.dat
 <RequireAny>
 	Require valid-user
-	Require local
+	Require ip 127.0.0.0/8 ::1
 </RequireAny>
+# The login page is configured in system/apache2/conf-available/loxberry-formlogin.conf.
+# Without it (or without its Apache modules) the browser's Basic auth popup is used.
+<IfDefine !LB_FORMLOGIN>
+	AuthType Basic
+</IfDefine>
