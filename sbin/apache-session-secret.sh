@@ -6,6 +6,11 @@
 #
 # Apache does not start without a passphrase, so this always prints one.
 #
+# The key file travels with config/system: a cloned SD card image or a restored
+# backup has the same passphrase as its source, so a session cookie of one
+# device is accepted by the other (for users whose password is the same there).
+# Delete the key file and restart Apache to get a new passphrase.
+#
 # Usage: apache-session-secret.sh <lbhomedir>
 
 LBHOME="${1:-${LBHOMEDIR:-/opt/loxberry}}"

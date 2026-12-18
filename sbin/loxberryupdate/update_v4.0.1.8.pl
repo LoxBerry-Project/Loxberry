@@ -188,38 +188,64 @@ if ( $gwversion ne '2' ) {
 # without an Authorization header to mod_auth_form (/system/login.cgi).
 # Requests that send credentials themselves (Miniserver, scripts, plugins)
 # keep using Basic auth. system/ is excluded from rsync, so the file is copied
-# explicitly. If the modules cannot be enabled or configtest fails, the conf
-# is disabled again - webfrontend/htmlauth/.htaccess then keeps Basic auth.
+# explicitly. If the modules cannot be enabled, configtest fails or Apache does
+# not come back, the conf and the modules enabled here are disabled again -
+# webfrontend/htmlauth/.htaccess then keeps Basic auth.
 # ---------------------------------------------------------------------------
 LOGINF "Enabling the login page of the web interface...";
 copy_to_loxberry('/system/apache2/conf-available/loxberry-formlogin.conf');
 
-my ($flmodexit)  = execute( command => "a2enmod -q request session session_cookie session_crypto auth_form 2>&1", log => $log );
-my ($flconfexit) = execute( command => "a2enconf -q loxberry-formlogin 2>&1", log => $log );
-my ($fltestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
+{
+	# Remember which modules this update enables itself, so that a failure
+	# leaves Apache exactly as it was (also if one of the modules is the cause).
+	my @flmods    = qw(request session session_cookie session_crypto auth_form);
+	my @flnewmods = grep { !-e "$lbhomedir/system/apache2/mods-enabled/$_.load" } @flmods;
+	LOGINF "Apache modules enabled by this update: " . ( @flnewmods ? "@flnewmods" : "none (all were enabled already)" );
 
-if ( $flmodexit != 0 or $flconfexit != 0 or $fltestexit != 0 ) {
-	LOGWARN "The login page could not be enabled - the web interface keeps the Basic auth popup.";
-	execute( command => "a2disconf -q loxberry-formlogin 2>&1", log => $log, ignoreerrors => 1 );
-	my ($flretestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
-	if ( $flretestexit != 0 ) {
-		LOGERR "Apache configtest still fails after disabling the login page - Apache is not reloaded.";
-		$errors++;
-	}
-} elsif ( system("systemctl is-active --quiet apache2.service") != 0 ) {
-	LOGINF "Apache is not running - the login page is active with its next start.";
-} else {
-	# New modules need a restart; an update started from the WebUI keeps running
-	# (its browser still sends the Basic credentials, which stay valid).
-	execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
-	sleep(2);
-	if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
-		LOGOK "Apache restarted - the login page is active.";
-	} else {
-		LOGERR "Apache is not running after enabling the login page - disabling it again...";
+	# Disables the login page and the modules enabled above. Returns 1 if the
+	# Apache configuration is valid afterwards.
+	my $flrollback = sub {
 		execute( command => "a2disconf -q loxberry-formlogin 2>&1", log => $log, ignoreerrors => 1 );
+		if (@flnewmods) {
+			execute( command => "a2dismod -q -f @flnewmods 2>&1", log => $log, ignoreerrors => 1 );
+		}
+		my ($retestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
+		if ( $retestexit == 0 ) {
+			LOGINF "Final state: login page disabled, modules as before the update (" . ( @flnewmods ? "disabled again: @flnewmods" : "none changed" ) . "), Apache configtest OK - the web interface keeps the Basic auth popup.";
+			return 1;
+		}
+		LOGERR "Final state: login page and its modules are disabled again, but Apache configtest still fails - please check the Apache configuration.";
+		return 0;
+	};
+
+	my ($flmodexit)  = execute( command => "a2enmod -q @flmods 2>&1", log => $log );
+	my ($flconfexit) = execute( command => "a2enconf -q loxberry-formlogin 2>&1", log => $log );
+	my ($fltestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
+
+	if ( $flmodexit != 0 or $flconfexit != 0 or $fltestexit != 0 ) {
+		LOGWARN "The login page could not be enabled (a2enmod: $flmodexit, a2enconf: $flconfexit, configtest: $fltestexit) - undoing the change.";
+		$errors++ if !$flrollback->();
+	} elsif ( system("systemctl is-active --quiet apache2.service") != 0 ) {
+		LOGINF "Final state: login page and modules enabled, configtest OK. Apache is not running - the login page is active with its next start.";
+	} else {
+		# New modules need a restart; an update started from the WebUI keeps running
+		# (its browser still sends the Basic credentials, which stay valid).
 		execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
-		$errors++;
+		sleep(2);
+		if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
+			LOGOK "Final state: Apache restarted - the login page is active.";
+		} else {
+			LOGERR "Apache is not running after enabling the login page - undoing the change...";
+			$flrollback->();
+			execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
+			sleep(2);
+			if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
+				LOGINF "Apache is running again with the Basic auth popup.";
+			} else {
+				LOGERR "Apache is still not running.";
+			}
+			$errors++;
+		}
 	}
 }
 
