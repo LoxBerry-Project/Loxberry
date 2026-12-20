@@ -807,34 +807,20 @@ sub install {
 	my @textfilelist = getTextFiles($tempfolder);
 
 	# Checking for hardcoded /opt/loxberry strings
+	# Skips documentation and data files (.md, .html, .txt, .dat, .log). Until
+	# now every file with an extension was skipped, because the exclude check
+	# was always true. Only a hint in the log for the plugin author; it does
+	# not end up in the warnings and sends no notification.
 	LOGINF "Checking for hardcoded paths to /opt/loxberry";
-	my @extensionExcludeList = ( ".md", ".html", ".txt", ".dat", ".log" );
-	my @searchfilelist;
-	foreach my $filename ( @textfilelist ) {
-		my $slashpos = rindex($filename, '/');
-		my $dotpos = rindex($filename, '.');
-		if($dotpos == -1 or $slashpos > $dotpos) {
-			push @searchfilelist, $filename;
-			next;
+	my @hcfiles = LoxBerry::System::PluginChecks::hardcoded_paths(\@textfilelist, $tempfolder);
+	if (@hcfiles) {
+		$chkhcpath = join("\n", @hcfiles);
+		LOGWARN $SL{'PLUGININSTALL.WARN_HARDCODEDPATHS'} . ($pmaintaineremail || $pauthoremail);
+		my $max = 20;
+		foreach my $file ( @hcfiles[0 .. ($#hcfiles < $max - 1 ? $#hcfiles : $max - 1)] ) {
+			LOGWARN "  $file";
 		}
-		my $ext = substr( $filename, $dotpos );
-		# print "Filename: $filename Extension: $ext\n";
-		next if ( !$ext or grep { "/$ext/" } @extensionExcludeList );
-		push @searchfilelist, $filename;
-	}
-
-	if(@searchfilelist) {
-		my $searchfilestring = join(' ', @searchfilelist);
-		$chkhcpath = `$grepbin -li '/opt/loxberry' $searchfilestring`;
-	}
-
-	if ($chkhcpath) {
-		$message = $SL{'PLUGININSTALL.WARN_HARDCODEDPATHS'} . ($pmaintaineremail || $pauthoremail);
-		LOGWARN $message;
-		LOGWARN $chkhcpath;
-		push(@warnings,"HARDCODED PATH'S: $message: $chkhcpath");
-
-
+		LOGWARN "  ... " . (scalar(@hcfiles) - $max) . " more" if (@hcfiles > $max);
 	} else {
 		LOGOK "No hardcoded paths to /opt/loxberry found";
 	}

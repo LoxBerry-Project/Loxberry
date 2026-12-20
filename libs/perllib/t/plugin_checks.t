@@ -110,4 +110,44 @@ is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage( [ "$dir/missing" ] ) ],
 is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage( [] ) ], [], 'no files: no hits' );
 is_deeply( [ LoxBerry::System::PluginChecks::sysv_usage(undef) ], [], 'undef: no hits' );
 
+subtest 'hardcoded_paths' => sub {
+	my $hc = tempdir( CLEANUP => 1 );
+	my $put = sub {
+		my ( $path, $content ) = @_;
+		my $file = "$hc/$path";
+		( my $folder = $file ) =~ s{/[^/]+$}{};
+		make_path($folder);
+		open( my $fh, '>', $file ) or die "$file: $!";
+		print $fh $content;
+		close($fh);
+		return $file;
+	};
+	my @files = (
+		$put->( 'bin/run.pl',                 "my \$cfg = '/opt/loxberry/config/plugins/x';\n" ),
+		$put->( 'webfrontend/htmlauth/a.PHP', "include '/OPT/LOXBERRY/libs/phplib/loxberry_system.php';\n" ),
+		$put->( 'postinstall',                "cp x /opt/loxberry/data/plugins/x\n" ),
+		$put->( 'templates/Dashboard with 1 panel (copy).json', "{\"path\": \"/opt/loxberry/log\"}\n" ),
+		$put->( 'README.md',                  "Install to /opt/loxberry\n" ),
+		$put->( 'docs/help.HTML',             "/opt/loxberry\n" ),
+		$put->( 'data/list.txt',              "/opt/loxberry\n" ),
+		$put->( 'bin/clean.sh',               "cd \$LBPBIN/x\n" ),
+		$put->( 'lib/v1.2/noext',             "/opt/loxberry\n" ),
+	);
+
+	is_deeply(
+		[ LoxBerry::System::PluginChecks::hardcoded_paths( \@files, $hc ) ],
+		[ 'bin/run.pl', 'lib/v1.2/noext', 'postinstall', 'templates/Dashboard with 1 panel (copy).json', 'webfrontend/htmlauth/a.PHP' ],
+		'finds files with and without extension, case-insensitive; skips .md/.html/.txt; names with spaces and brackets'
+	);
+
+	is_deeply(
+		[ LoxBerry::System::PluginChecks::hardcoded_paths( \@files, $hc, ['.pl', '.json'] ) ],
+		[ 'README.md', 'data/list.txt', 'docs/help.HTML', 'lib/v1.2/noext', 'postinstall', 'webfrontend/htmlauth/a.PHP' ],
+		'own exclude list'
+	);
+
+	is_deeply( [ LoxBerry::System::PluginChecks::hardcoded_paths( [] ) ], [], 'no files: nothing' );
+	is_deeply( [ LoxBerry::System::PluginChecks::hardcoded_paths( [ "$hc/missing" ] ) ], [], 'missing file: nothing' );
+};
+
 done_testing();

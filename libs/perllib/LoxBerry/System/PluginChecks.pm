@@ -66,4 +66,41 @@ sub sysv_usage
 	return @hits;
 }
 
+# Extensions the hardcoded-path check ignores (documentation, data, logs)
+our @HARDCODED_EXCLUDE = ( '.md', '.html', '.txt', '.dat', '.log' );
+
+# Finds text files that contain a hardcoded "/opt/loxberry" (case-insensitive).
+# Plugins should use $LBHOMEDIR and the other environment variables instead.
+# Parameters: reference to a list of file names, optional base folder that
+# is removed from the reported names, optional reference to a list of
+# extensions to skip (default @HARDCODED_EXCLUDE).
+# Returns the sorted list of matching file names.
+#
+# Reads the files in Perl instead of passing them to grep on a shell, so
+# file names with spaces or brackets need no quoting (#1229).
+sub hardcoded_paths
+{
+	my ( $files, $basedir, $exclude ) = @_;
+	my %skip = map { lc($_) => 1 } @{ $exclude // \@HARDCODED_EXCLUDE };
+	my @found;
+	foreach my $file ( sort @{ $files // [] } ) {
+		my ($ext) = $file =~ m{(\.[^./]+)$};
+		next if ( defined $ext && $skip{ lc($ext) } );
+		open( my $fh, '<', $file ) or next;
+		my $hit = 0;
+		while ( my $line = <$fh> ) {
+			if ( $line =~ m{/opt/loxberry}i ) { $hit = 1; last; }
+		}
+		close($fh);
+		next unless $hit;
+		my $name = $file;
+		if ( defined $basedir && $basedir ne '' ) {
+			( my $base = $basedir ) =~ s{/+$}{};
+			$name = substr( $file, length($base) + 1 ) if ( index( $file, "$base/" ) == 0 );
+		}
+		push( @found, $name );
+	}
+	return @found;
+}
+
 1;
