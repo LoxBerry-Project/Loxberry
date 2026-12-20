@@ -26,6 +26,7 @@ use LoxBerry::System;
 use LoxBerry::Update;
 use File::Basename;
 use LoxBerry::System::PluginDB;
+use LoxBerry::System::PluginChecks;
 use LoxBerry::JSON;
 use LoxBerry::Log;
 use CGI;
@@ -836,6 +837,22 @@ sub install {
 
 	} else {
 		LOGOK "No hardcoded paths to /opt/loxberry found";
+	}
+
+	# Checking for SysV init usage (/etc/init.d, update-rc.d, insserv, rc.local).
+	# Debian 14 (Forky) no longer starts SysV scripts (#1661). Only a hint in
+	# the log for the plugin author; it does not block the installation.
+	LOGINF "Checking for SysV init usage";
+	my @sysv = LoxBerry::System::PluginChecks::sysv_usage(\@textfilelist, $tempfolder);
+	if (@sysv) {
+		LOGWARN $LL{'WARN_SYSV'} . ($pmaintaineremail || $pauthoremail);
+		my $max = 20;
+		foreach my $hit ( @sysv[0 .. ($#sysv < $max - 1 ? $#sysv : $max - 1)] ) {
+			LOGWARN "  $hit->{file}:$hit->{line} ($hit->{what}): $hit->{text}";
+		}
+		LOGWARN "  ... " . (scalar(@sysv) - $max) . " more" if (@sysv > $max);
+	} else {
+		LOGOK "No SysV init usage found";
 	}
 
 	# Replacing Environment strings
@@ -1976,6 +1993,7 @@ sub localphrases {
 
 	my %local_lang = (
 	FAIL_NOTIFY => "FAIL",
+	WARN_SYSV => "The plugin uses SysV init (/etc/init.d, update-rc.d, insserv or rc.local). Debian 14 (Forky) no longer starts SysV scripts, so these parts may stop working there. Please ask the plugin author to use a systemd unit instead: ",
 	WARN_NOTIFY => "WARNING",
 	ERR_NOTIFY => "ERROR",
 	ERR_NOFOLDER_OR_ZIP => "You have to specify a folder OR ZIP file with plugin data: folder=/path/to/folder OR file=/path/to/file.zip",
