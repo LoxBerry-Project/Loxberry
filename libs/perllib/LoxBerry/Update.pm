@@ -21,7 +21,7 @@ our $errors;
 
 ################################################################
 package LoxBerry::Update;
-our $VERSION = "4.0.1.7";
+our $VERSION = "4.0.1.8";
 our $DEBUG;
 
 ### Exports ###
@@ -494,15 +494,8 @@ sub apt_update_problems
 	my ($output) = @_;
 	my @lines = split(/\n/, $output // '');
 
-	# Debian mirrors set up in sources.list count as Debian
-	my %mirrors;
-	if ( open(my $fh, '<', '/etc/apt/sources.list') ) {
-		while ( my $line = <$fh> ) {
-			next if ( $line =~ /^\s*#/ );
-			$mirrors{lc($1)} = 1 if ( $line =~ m{^\s*deb(?:-src)?\s+(?:\[[^\]]*\]\s+)?\w+://([^/:\s]+)} );
-		}
-		close($fh);
-	}
+	# Debian mirrors set up in sources.list or debian.sources count as Debian
+	my %mirrors = map { $_ => 1 } apt_debian_mirrors();
 
 	# Reasons per source: indented lines after "Err:N URI ..." and the W: lines naming the URI
 	my %details;
@@ -533,6 +526,75 @@ sub apt_update_problems
 		}
 	}
 	return (\@official, \@foreign, \@other);
+}
+
+# Hosts of the Debian mirrors the system is set up with (lower case).
+# Reads the one-line format of /etc/apt/sources.list and the deb822 format
+# of /etc/apt/sources.list.d/debian.sources, which Debian installs since
+# Trixie (#1661). Optional root directory for the tests.
+sub apt_debian_mirrors
+{
+	my ($root) = @_;
+	$root //= '';
+	my %mirrors;
+	if ( open(my $fh, '<', "$root/etc/apt/sources.list") ) {
+		while ( my $line = <$fh> ) {
+			next if ( $line =~ /^\s*#/ );
+			$mirrors{lc($1)} = 1 if ( $line =~ m{^\s*deb(?:-src)?\s+(?:\[[^\]]*\]\s+)?\w+://([^/:\s]+)} );
+		}
+		close($fh);
+	}
+	if ( open(my $fh, '<', "$root/etc/apt/sources.list.d/debian.sources") ) {
+		my $field = '';
+		while ( my $line = <$fh> ) {
+			next if ( $line =~ /^\s*#/ );
+			if ( $line =~ /^([A-Za-z][\w-]*):\s*(.*)$/ ) {
+				$field = lc($1);
+				$line = $2;
+			} elsif ( $line !~ /^\s+\S/ ) {
+				# empty line ends a stanza
+				$field = '';
+				next;
+			}
+			# URIs may hold several URIs and continue on indented lines
+			next if ( $field ne 'uris' );
+			$mirrors{lc($1)} = 1 while ( $line =~ m{\w+://([^/:\s]+)}g );
+		}
+		close($fh);
+	}
+	return sort keys %mirrors;
+}
+
+# Debian major version as number (12 = Bookworm, 13 = Trixie), or undef.
+# Reads VERSION_ID from /etc/os-release, then the codename, then
+# /etc/debian_version. Before a release, testing has no VERSION_ID and
+# /etc/debian_version holds "forky/sid" (#1661). Optional root directory
+# for the tests.
+sub debian_major
+{
+	my ($root) = @_;
+	$root //= '';
+	my %codename = ( stretch => 9, buster => 10, bullseye => 11, bookworm => 12, trixie => 13, forky => 14, duke => 15 );
+	my %os;
+	foreach my $file ( "$root/etc/os-release", "$root/usr/lib/os-release" ) {
+		open(my $fh, '<', $file) or next;
+		while ( my $line = <$fh> ) {
+			next unless ( $line =~ /^([A-Z0-9_]+)=["']?([^"'\n]*)["']?\s*$/ );
+			$os{$1} = $2;
+		}
+		close($fh);
+		last;
+	}
+	return $1 + 0 if ( ( $os{VERSION_ID} // '' ) =~ /^(\d+)/ );
+	my $name = lc( $os{VERSION_CODENAME} // '' );
+	return $codename{$name} if ( $codename{$name} );
+	if ( open(my $fh, '<', "$root/etc/debian_version") ) {
+		my $dv = <$fh> // '';
+		close($fh);
+		return $1 + 0 if ( $dv =~ /^(\d+)/ );
+		return $codename{lc($1)} if ( $dv =~ /^([a-z]+)/i && $codename{lc($1)} );
+	}
+	return undef;
 }
 
 # File in /etc/apt that holds a source URI (for the log message)
