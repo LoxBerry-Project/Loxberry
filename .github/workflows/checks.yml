@@ -60,7 +60,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           rc=0
-          for t in test_auth_unit.py testmqttscan_parse.py testmqttgateway_pulse.py; do
+          for t in test_auth_unit.py testmqttscan_parse.py testmqttgateway_pulse.py test_install_pth.py; do
             echo "::group::$t"
             python3 "libs/pythonlib/testing/$t" || { echo "::error file=libs/pythonlib/testing/$t::$t failed"; rc=1; }
             echo "::endgroup::"
