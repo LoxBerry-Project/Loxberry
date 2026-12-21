@@ -8,7 +8,7 @@
 # with DietPi's own functions - the same calls dietpi-config uses - and forces
 # one sync.
 #
-# The server is checked with ntpdig before it is written: run_ntpd alone proves
+# The server is checked with ntpdig before it is written: a sync alone proves
 # nothing, because timesyncd also uses the NTP servers handed out by DHCP and
 # reports a sync as soon as any of them answers.
 #
@@ -60,7 +60,12 @@ dietpi_value() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "This script must run as root"
-[ -f $DIETPI_TXT ] && [ -x $DIETPI_FUNC/dietpi-set_software ] && [ -x $DIETPI_FUNC/run_ntpd ] || fail "DietPi time sync functions not found"
+# DietPi's sync script: dietpi-timesync since DietPi v10.7, run_ntpd before (#1668)
+TIMESYNC=
+for script in dietpi-timesync run_ntpd; do
+	[ -x $DIETPI_FUNC/$script ] && TIMESYNC=$DIETPI_FUNC/$script && break
+done
+[ -f $DIETPI_TXT ] && [ -x $DIETPI_FUNC/dietpi-set_software ] && [ -n "$TIMESYNC" ] || fail "DietPi time sync functions not found"
 
 MODE=$1
 if [ -n "$MODE" ] && [[ ! $MODE =~ ^[1-4]$ ]]; then
@@ -147,12 +152,12 @@ if [ "$(dietpi_value CONFIG_NTP_MODE)" = "0" ]; then
 fi
 
 # Force one sync, like dietpi-config does after changing the server. Wait for a
-# run_ntpd that is already running (e.g. at boot) instead of interrupting it.
+# sync that is already running (e.g. at boot) instead of interrupting it.
 for i in $(seq 1 60); do
-	pgrep -f "$DIETPI_FUNC/run_ntpd" > /dev/null || break
+	pgrep -f "$TIMESYNC" > /dev/null || break
 	sleep 1
 done
-if run env G_INTERACTIVE=0 MAX_LOOPS_CHECK=10 $DIETPI_FUNC/run_ntpd 1; then
+if run env G_INTERACTIVE=0 MAX_LOOPS_CHECK=10 $TIMESYNC 1; then
 	LOGOK "Time synced with $SERVER: $(date)"
 	LOGEND "Time settings applied"
 	exit 0
