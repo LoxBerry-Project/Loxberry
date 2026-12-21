@@ -44,6 +44,7 @@ my $mqtt;
 
 my $pollms = 50;
 my $datacleanup_olderthan_secs = 7*24*60*60;
+my $retained_valid_secs = 8*24*60*60;       # r counts this long (weekly verify renews it, +1 day margin)
 my $datacleanup_interval_secs = 60*60;
 
 # Debug
@@ -428,9 +429,13 @@ sub data_cleanup
 {
 	LOGOK "data_cleanup started: " . scalar(keys %sendhash) . " topics";
 	my $deltime = time - $datacleanup_olderthan_secs;
+	my $retainedtime = time - $retained_valid_secs;
 	foreach( keys %sendhash ) {
-		# Topics the broker still holds as retained stay: the finder mirrors the broker
-		if( !$sendhash{$_}->{r} and ( $sendhash{$_}->{t} // 0 ) < $deltime ) {
+		# Topics the broker still holds as retained stay: the finder mirrors the broker.
+		# r only counts while it is fresh (every replay renews it); an old r is treated
+		# like no r, so topics of an empty broker do not stay forever.
+		my $r = $sendhash{$_}->{r};
+		if( ( !$r or $r < $retainedtime ) and ( $sendhash{$_}->{t} // 0 ) < $deltime ) {
 			delete $sendhash{$_};
 		}
 	}
