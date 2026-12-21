@@ -2148,6 +2148,7 @@ $(function() {
       <span class="mqttgw-chip" data-f="new"><img src="../../system/images/icon-question.png" height="12"> <TMPL_VAR MQTT.V2_CHIP_NEW></span>
     </div>
     <div class="mqttgw-expand-btns">
+      <button class="mqttgw-expand-btn" id="v2-http-template" type="button" data-role="none" disabled title="<TMPL_VAR MQTT.V2_TITLE_HTTP_TEMPLATE>">&#8681; <TMPL_VAR MQTT.V2_BTN_TEMPLATE> (<span id="v2-http-template-count">0</span>)</button>
       <button class="mqttgw-expand-btn" id="v2-http-expand-all" type="button" data-role="none">&#9660; <TMPL_VAR MQTT.V2_BTN_EXPAND_ALL></button>
       <button class="mqttgw-expand-btn" id="v2-http-collapse-all" type="button" data-role="none">&#9650; <TMPL_VAR MQTT.V2_BTN_COLLAPSE_ALL></button>
     </div>
@@ -2180,7 +2181,7 @@ $(function() {
       <span class="mqttgw-chip" data-f="new"><img src="../../system/images/icon-question.png" height="12"> <TMPL_VAR MQTT.V2_CHIP_NOT_SENT></span>
     </div>
     <div class="mqttgw-expand-btns">
-      <button class="mqttgw-expand-btn" id="v2-udp-template" type="button" data-role="none" disabled title="<TMPL_VAR MQTT.V2_TITLE_UDP_TEMPLATE>">&#8681; <TMPL_VAR MQTT.V2_BTN_UDP_TEMPLATE> (<span id="v2-udp-template-count">0</span>)</button>
+      <button class="mqttgw-expand-btn" id="v2-udp-template" type="button" data-role="none" disabled title="<TMPL_VAR MQTT.V2_TITLE_UDP_TEMPLATE>">&#8681; <TMPL_VAR MQTT.V2_BTN_TEMPLATE> (<span id="v2-udp-template-count">0</span>)</button>
       <button class="mqttgw-expand-btn" id="v2-udp-expand-all" type="button" data-role="none">&#9660; <TMPL_VAR MQTT.V2_BTN_EXPAND_ALL></button>
       <button class="mqttgw-expand-btn" id="v2-udp-collapse-all" type="button" data-role="none">&#9650; <TMPL_VAR MQTT.V2_BTN_COLLAPSE_ALL></button>
     </div>
@@ -2249,35 +2250,57 @@ $(function () {
     return 'MQTT:\\i' + (jp ? r.topic + '/' + jp : r.topic) + '=\\i\\v';
   }
 
-  // UDP rows selected for the Loxone template (#1380), keyed by VI name. The
-  // selection lives here and not in the DOM: the panel is re-rendered every 3 s.
-  var udpTplSel = Object.create(null);
+  // Rows selected for the Loxone templates (#1380), per transport and keyed by
+  // VI name. The selection lives here and not in the DOM: the panels are
+  // re-rendered every 3 s.
+  var tplSel = { http: Object.create(null), udp: Object.create(null) };
 
-  // Virtual UDP input with one command per selected row, in the format of
-  // LoxBerry::LoxoneTemplateBuilder (VirtualInUdp), for "Import template" in
-  // Loxone Config. The port is the one the gateway sends to (Main.udpport).
+  // One command line of a template, attributes and defaults as in
+  // LoxBerry::LoxoneTemplateBuilder. Every value is analog.
+  function tplCmdAttrs(r) {
+    return 'Title="' + esc(r.vi) + '"'
+         + ' Comment="' + esc(r.topic + (r.jp ? ' / ' + r.jp : '')) + '"';
+  }
+  var tplCmdTail = ' Signed="true" Analog="true" SourceValLow="0" DestValLow="0"'
+                 + ' SourceValHigh="100" DestValHigh="100" DefVal="0"'
+                 + ' MinVal="-2147483647" MaxVal="2147483647"/>';
+
+  // Virtual UDP input with one command per selected row (VirtualInUdp), for
+  // "Import template" in Loxone Config. The port is the one the gateway sends
+  // to (Main.udpport).
   function udpTemplateXml(rows, port) {
     var crlf = '\r\n';
     var x = '<?xml version="1.0" encoding="utf-8"?>' + crlf
           + '<VirtualInUdp Title="LoxBerry MQTT Gateway" Comment="" Address="" Port="' + esc(port) + '">' + crlf;
     rows.forEach(function (r) {
-      x += '\t<VirtualInUdpCmd Title="' + esc(r.vi) + '"'
-         + ' Comment="' + esc(r.topic + (r.jp ? ' / ' + r.jp : '')) + '"'
-         + ' Address="" Check="' + esc(udpCmd(r)) + '"'
-         + ' Signed="true" Analog="true" SourceValLow="0" DestValLow="0"'
-         + ' SourceValHigh="100" DestValHigh="100" DefVal="0"'
-         + ' MinVal="-2147483647" MaxVal="2147483647"/>' + crlf;
+      x += '\t<VirtualInUdpCmd ' + tplCmdAttrs(r)
+         + ' Address="" Check="' + esc(udpCmd(r)) + '"' + tplCmdTail + crlf;
     });
     return x + '</VirtualInUdp>' + crlf;
   }
 
+  // Virtual HTTP input without address, one command per selected row, named
+  // like the VI the gateway sends to (/dev/sps/io/<name>/<value>). The
+  // Miniserver does not poll it, the gateway pushes the values. Same approach
+  // as the VI template of the Nuki plugin.
+  function httpTemplateXml(rows) {
+    var crlf = '\r\n';
+    var x = '<?xml version="1.0" encoding="utf-8"?>' + crlf
+          + '<VirtualInHttp Title="LoxBerry MQTT Gateway" Comment="" Address="" PollingTime="60">' + crlf;
+    rows.forEach(function (r) {
+      x += '\t<VirtualInHttpCmd ' + tplCmdAttrs(r) + ' Check=""' + tplCmdTail + crlf;
+    });
+    return x + '</VirtualInHttp>' + crlf;
+  }
+
   // Count on the download button and the state of the group checkboxes
   // (all, none or some of the shown rows selected).
-  function updateTplState() {
-    var n = viRows.filter(function (r) { return udpTplSel[r.vi]; }).length;
-    $('#v2-udp-template-count').text(n);
-    $('#v2-udp-template').prop('disabled', !n);
-    $('#v2-udp-content .mqttgw-tgroup').each(function () {
+  function updateTplState(transport) {
+    var sel = tplSel[transport];
+    var n = viRows.filter(function (r) { return sel[r.vi]; }).length;
+    $('#v2-' + transport + '-template-count').text(n);
+    $('#v2-' + transport + '-template').prop('disabled', !n);
+    $('#v2-' + transport + '-content .mqttgw-tgroup').each(function () {
       var $cbs = $(this).find('.mqttgw-tpl-cb');
       var on = $cbs.filter(':checked').length;
       $(this).find('.mqttgw-tpl-grp').prop({
@@ -2334,9 +2357,9 @@ $(function () {
       maxTopic = Math.max(maxTopic, w(textFont,
         r.topic + (r.jp ? ' • ' + r.jp : '')));
     });
-    // + copy button (~24px) + gap + extra breathing room; UDP also has the
-    // template checkbox (~18px)
-    var viW    = Math.ceil(maxVi + 56) + 'px';
+    // + template checkbox (~18px) + copy button (~24px) + gap + extra
+    // breathing room
+    var viW    = Math.ceil(maxVi + 74) + 'px';
     var cmdW   = Math.ceil(maxCmd + 74) + 'px';
     var topicW = Math.ceil(maxTopic + 40) + 'px';
     [['v2-http-panel', viW], ['v2-udp-panel', cmdW]].forEach(function (p) {
@@ -2546,10 +2569,8 @@ $(function () {
         html += '<details class="mqttgw-tgroup" open data-grp="' + esc(grp) + '">';
         html += '<summary>';
         html += '<span class="mqttgw-expand-arrow"></span>';
-        if (!isHttp) {
-          // checked/indeterminate is set by updateTplState() after rendering
-          html += '<input type="checkbox" class="mqttgw-tpl-cb-input mqttgw-tpl-grp" data-role="none" title="' + esc(_lang.tplSelectGroup) + '">';
-        }
+        // checked/indeterminate is set by updateTplState() after rendering
+        html += '<input type="checkbox" class="mqttgw-tpl-cb-input mqttgw-tpl-grp" data-role="none" title="' + esc(_lang.tplSelectGroup) + '">';
         html += '<strong>' + esc(grp) + '</strong>';
         html += ' <span class="mqttgw-group-count">(' + rows.length + ')</span>';
         html += '</summary>';
@@ -2590,16 +2611,18 @@ $(function () {
           var valDisp = hasVal ? esc(val) : '&mdash;';
           html += '<div class="' + rowCls + '">';
           html += '<img src="' + _iconImg[sc] + '" class="mqttgw-traffic-icon" title="' + esc(_titles[sc]) + '" width="14" height="14">';
+          var tplCheckbox = '<input type="checkbox" class="mqttgw-tpl-cb-input mqttgw-tpl-cb" data-role="none" data-vi="' + esc(r.vi) + '"'
+                          + (tplSel[transport][r.vi] ? ' checked' : '') + ' title="' + esc(_lang.tplSelect) + '">';
           if (isHttp) {
             html += '<span class="mqttgw-traffic-vi">';
+            html += tplCheckbox;
             html += '<span class="mqttgw-traffic-name" title="' + esc(r.vi) + '">' + esc(r.vi) + '</span>';
             html += '<button class="mqttgw-copy-btn mqttgw-copy-icon" type="button" data-copy="' + esc(r.vi) + '" title="<TMPL_VAR MQTT.V2_TITLE_COPY_VI>">' + _svgCopy + '</button>';
             html += '</span>';
           } else {
             var cmd = udpCmd(r);
             html += '<span class="mqttgw-traffic-cmd">';
-            html += '<input type="checkbox" class="mqttgw-tpl-cb-input mqttgw-tpl-cb" data-role="none" data-vi="' + esc(r.vi) + '"'
-                 + (udpTplSel[r.vi] ? ' checked' : '') + ' title="' + esc(_lang.tplSelect) + '">';
+            html += tplCheckbox;
             html += '<span class="mqttgw-traffic-cmd-text" title="' + esc(cmd) + '">' + esc(cmd) + '</span>';
             html += '<button class="mqttgw-copy-btn mqttgw-copy-icon" type="button" data-copy="' + esc(cmd) + '" title="<TMPL_VAR MQTT.V2_TITLE_COPY_CMD>">' + _svgCopy + '</button>';
             html += '</span>';
@@ -2656,7 +2679,7 @@ $(function () {
         return $(this).attr('data-vi') === focusedVi;
       }).first().trigger('focus');
     }
-    if (!isHttp) updateTplState();
+    updateTplState(transport);
   }
 
   function renderBoth() {
@@ -2693,37 +2716,46 @@ $(function () {
     $('#v2-udp-content .mqttgw-tgroup').each(function () { this.open = false; });
   });
 
-  // Loxone template (#1380): row and group checkboxes, download button.
+  // Loxone templates (#1380): row and group checkboxes, download buttons.
   // A checkbox in a <summary> is interactive content: clicking it does not
   // open or close the group.
-  $('#v2-udp-content').on('change', '.mqttgw-tpl-cb', function () {
-    var vi = $(this).attr('data-vi');
-    if (this.checked) udpTplSel[vi] = true; else delete udpTplSel[vi];
-    updateTplState();
+  function tplTransport(el) {
+    return $(el).closest('#v2-http-content').length ? 'http' : 'udp';
+  }
+  $('#v2-http-content, #v2-udp-content').on('change', '.mqttgw-tpl-cb', function () {
+    var t = tplTransport(this), vi = $(this).attr('data-vi');
+    if (this.checked) tplSel[t][vi] = true; else delete tplSel[t][vi];
+    updateTplState(t);
   });
   // The group checkbox selects or clears the rows of the group that are shown
   // (search and filter apply), not hidden ones.
-  $('#v2-udp-content').on('change', '.mqttgw-tpl-grp', function () {
-    var on = this.checked;
+  $('#v2-http-content, #v2-udp-content').on('change', '.mqttgw-tpl-grp', function () {
+    var t = tplTransport(this), on = this.checked;
     $(this).closest('.mqttgw-tgroup').find('.mqttgw-tpl-cb').each(function () {
       this.checked = on;
       var vi = $(this).attr('data-vi');
-      if (on) udpTplSel[vi] = true; else delete udpTplSel[vi];
+      if (on) tplSel[t][vi] = true; else delete tplSel[t][vi];
     });
-    updateTplState();
+    updateTplState(t);
   });
-  $('#v2-udp-template').on('click', function () {
-    var rows = viRows.filter(function (r) { return udpTplSel[r.vi]; });
-    if (!rows.length) return;
-    var port = parseInt(_cfg.Main ? _cfg.Main.udpport : '') || 7777;  // same default as mqtt_gateway.py
-    var blob = new Blob([udpTemplateXml(rows, port)], {type: 'application/xml'});
+  function downloadTemplate(filename, xml) {
+    var blob = new Blob([xml], {type: 'application/xml'});
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'VIU_LoxBerry_MQTT_Gateway.xml';
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  $('#v2-http-template').on('click', function () {
+    var rows = viRows.filter(function (r) { return tplSel.http[r.vi]; });
+    if (rows.length) downloadTemplate('VI_LoxBerry_MQTT_Gateway.xml', httpTemplateXml(rows));
+  });
+  $('#v2-udp-template').on('click', function () {
+    var rows = viRows.filter(function (r) { return tplSel.udp[r.vi]; });
+    var port = parseInt(_cfg.Main ? _cfg.Main.udpport : '') || 7777;  // same default as mqtt_gateway.py
+    if (rows.length) downloadTemplate('VIU_LoxBerry_MQTT_Gateway.xml', udpTemplateXml(rows, port));
   });
 
   $('#v2-reconnect').on('click', function () {
