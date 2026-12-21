@@ -7,7 +7,7 @@ use HTML::Entities;
 
 package LoxBerry::LoxoneTemplateBuilder;
 
-our $VERSION = "2.0.0.6";
+our $VERSION = "2.0.0.7";
 our $DEBUG = 0;
 
 if ($DEBUG) {
@@ -26,9 +26,9 @@ sub VirtualInHttp
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				PollingTime => $params{PollingTime} ? $params{PollingTime} : "60",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				PollingTime => _v($params{PollingTime}, "60"),
 				_type => 'VirtualInHttp'
 	};
 	
@@ -48,7 +48,9 @@ sub VirtualInHttpCmd
 	print STDERR "VirtualInHttpCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualInHttpCmd}[@$self->{VirtualInHttpCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualInHttpCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -64,17 +66,17 @@ sub VirtualInHttpCmd
 	my %VICmd = ( 
 				_deleted => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Check => $params{Check} ? $params{Check} : "",
+				Comment => _v($params{Comment}, ""),
+				Check => _v($params{Check}, ""),
 				Signed => ( defined $params{Signed} and !is_enabled($params{Signed}) ) ? "false" : "true",
 				Analog => ( defined $params{Analog} and !is_enabled($params{Analog}) ) ? "false" : "true",
-				SourceValLow => $params{SourceValLow} ? $params{SourceValLow} : "0",
-				DestValLow => $params{DestValLow} ? $params{DestValLow} : "0",
-				SourceValHigh => $params{SourceValHigh} ? $params{SourceValHigh} : "100",
-				DestValHigh => $params{DestValHigh} ? $params{DestValHigh} : "100",
-				DefVal => $params{DefVal} ? $params{DefVal} : "0",
-				MinVal => $params{MinVal} ? $params{MinVal} : "-2147483647",
-				MaxVal => $params{MaxVal} ? $params{MaxVal} : "2147483647"
+				SourceValLow => _v($params{SourceValLow}, "0"),
+				DestValLow => _v($params{DestValLow}, "0"),
+				SourceValHigh => _v($params{SourceValHigh}, "100"),
+				DestValHigh => _v($params{DestValHigh}, "100"),
+				DefVal => _v($params{DefVal}, "0"),
+				MinVal => _v($params{MinVal}, "-2147483647"),
+				MaxVal => _v($params{MaxVal}, "2147483647")
 	);
 
 	push @{$self->{VirtualInHttpCmd}}, \%VICmd;
@@ -95,9 +97,9 @@ sub VirtualInUdp
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				Port => $params{Port} ? $params{Port} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				Port => _v($params{Port}, ""),
 				_type => 'VirtualInUdp'
 	};
 	
@@ -117,7 +119,9 @@ sub VirtualInUdpCmd
 	print STDERR "VirtualInUdpCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualInUdpCmd}[@$self->{VirtualInUdpCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualInUdpCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -133,18 +137,18 @@ sub VirtualInUdpCmd
 	my %VICmd = ( 
 				_deleted => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				Check => $params{Check} ? $params{Check} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				Check => _v($params{Check}, ""),
 				Signed => ( defined $params{Signed} and !is_enabled($params{Signed}) ) ? "false" : "true",
 				Analog => ( defined $params{Analog} and !is_enabled($params{Analog}) ) ? "false" : "true",
-				SourceValLow => $params{SourceValLow} ? $params{SourceValLow} : "0",
-				DestValLow => $params{DestValLow} ? $params{DestValLow} : "0",
-				SourceValHigh => $params{SourceValHigh} ? $params{SourceValHigh} : "100",
-				DestValHigh => $params{DestValHigh} ? $params{DestValHigh} : "100",
-				DefVal => $params{DefVal} ? $params{DefVal} : "0",
-				MinVal => $params{MinVal} ? $params{MinVal} : "-2147483647",
-				MaxVal => $params{MaxVal} ? $params{MaxVal} : "2147483647"
+				SourceValLow => _v($params{SourceValLow}, "0"),
+				DestValLow => _v($params{DestValLow}, "0"),
+				SourceValHigh => _v($params{SourceValHigh}, "100"),
+				DestValHigh => _v($params{DestValHigh}, "100"),
+				DefVal => _v($params{DefVal}, "0"),
+				MinVal => _v($params{MinVal}, "-2147483647"),
+				MaxVal => _v($params{MaxVal}, "2147483647")
 	);
 
 	push @{$self->{VirtualInUdpCmd}}, \%VICmd;
@@ -165,11 +169,11 @@ sub VirtualOut
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				CmdInit => $params{CmdInit} ? $params{CmdInit} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				CmdInit => _v($params{CmdInit}, ""),
 				CloseAfterSend => ( defined $params{CloseAfterSend} and !is_enabled($params{CloseAfterSend}) ) ? "false" : "true",
-				CmdSep => $params{CmdSep} ? $params{CmdSep} : "",
+				CmdSep => _v($params{CmdSep}, ""),
 				_type => 'VirtualOut'
 	};
 	
@@ -187,7 +191,9 @@ sub VirtualOutCmd
 	print STDERR "VirtualOutCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualOutCmd}[@$self->{VirtualOutCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualOutCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -204,18 +210,18 @@ sub VirtualOutCmd
 				_deleted => undef,
 				ID => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				CmdOnMethod => $params{CmdOnMethod} ? $params{CmdOnMethod} : "GET",
-				CmdOn => $params{CmdOn} ? $params{CmdOn} : "",
-				CmdOnHTTP => $params{CmdOnHTTP} ? $params{CmdOnHTTP} : "",
-				CmdOnPost => $params{CmdOnPost} ? $params{CmdOnPost} : "",
-				CmdOffMethod => $params{CmdOffMethod} ? $params{CmdOffMethod} : "GET",
-				CmdOff => $params{CmdOff} ? $params{CmdOff} : "",
-				CmdOffHTTP => $params{CmdOffHTTP} ? $params{CmdOffHTTP} : "",
-				CmdOffPost => $params{CmdOffPost} ? $params{CmdOffPost} : "",
+				Comment => _v($params{Comment}, ""),
+				CmdOnMethod => _v($params{CmdOnMethod}, "GET"),
+				CmdOn => _v($params{CmdOn}, ""),
+				CmdOnHTTP => _v($params{CmdOnHTTP}, ""),
+				CmdOnPost => _v($params{CmdOnPost}, ""),
+				CmdOffMethod => _v($params{CmdOffMethod}, "GET"),
+				CmdOff => _v($params{CmdOff}, ""),
+				CmdOffHTTP => _v($params{CmdOffHTTP}, ""),
+				CmdOffPost => _v($params{CmdOffPost}, ""),
 				Analog => is_enabled($params{Analog}) ? "true" : "false",
-				Repeat => $params{Repeat} ? $params{Repeat} : "0",
-				RepeatRate => $params{RepeatRate} ? $params{RepeatRate} : "0",
+				Repeat => _v($params{Repeat}, "0"),
+				RepeatRate => _v($params{RepeatRate}, "0"),
 	);
 
 	push @{$self->{VirtualOutCmd}}, \%VICmd;
@@ -388,7 +394,7 @@ sub htmltable
 		$o .= '		</div>'.$crlf;
 		$o .= '	</div>'.$crlf;
 		
-		foreach my $VIcmd ( @{$self->{VirtualInHttpCmd}} ) {
+		foreach my $VIcmd ( @{$self->{VirtualInUdpCmd}} ) {
 			next if $VIcmd->{_deleted};
 		
 			$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
@@ -418,7 +424,7 @@ sub htmltable
 		$o .= '		</div>'.$crlf;
 		$o .= '	</div>'.$crlf;
 		
-		foreach my $VIcmd ( @{$self->{VirtualInHttpCmd}} ) {
+		foreach my $VIcmd ( @{$self->{VirtualOutCmd}} ) {
 			next if $VIcmd->{_deleted};
 		
 			$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
@@ -486,6 +492,17 @@ sub delete
 
 
 
+
+####################################################
+# _v - the given value, or the default if none was given.
+# 0 and "0" are values (MinVal => 0, CmdOn => "0"), only
+# undef and "" fall back to the default.
+####################################################
+sub _v
+{
+	my ($value, $default) = @_;
+	return ( defined $value and $value ne "" ) ? $value : $default;
+}
 
 ####################################################
 # is_enabled - tries to detect if a string says 'True'
