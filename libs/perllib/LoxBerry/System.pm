@@ -730,7 +730,7 @@ sub get_ftpport
 		
 		# Get FTP Port from Miniserver
 		require LoxBerry::IO;
-		my ($value, $status) = LoxBerry::IO::mshttp_call(1, '/dev/cfg/ftp');
+		my ($value, $status) = LoxBerry::IO::mshttp_call($msnr, '/dev/cfg/ftp');
 		if ($status < 200 or $status >= 300) {
 			Carp::carp("Cannot query FTP port because Loxone Miniserver is not reachable.");
 			return undef;
