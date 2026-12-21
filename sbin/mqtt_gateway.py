@@ -21,7 +21,7 @@ import base64
 from collections import deque
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import ssl
 
@@ -250,15 +250,37 @@ def parse_miniservers(general_data: dict) -> dict:
         # Brackets are only valid for IPv6 literals in URLs — strip them from any
         # host that contains no ':' so aiohttp can connect. IPv6 stays bracketed.
         fulluri = re.sub(r'\[([^\]:]+)\]', r'\1', fulluri)
+        fulluri, auth = _split_credentials(fulluri)
         prefer_https = str(ms_data.get("Preferhttps", "0"))
         transport    = str(ms_data.get("Transport", "")).lower()
         use_https    = prefer_https in ("1", "true") or transport == "https"
         result[str(ms_id)] = {
             "fulluri":   fulluri,
+            "auth":      auth,
             "ipaddress": ms_data.get("Ipaddress", ""),
             "use_https": use_https,
         }
     return result
+
+def _split_credentials(fulluri: str) -> "tuple[str, aiohttp.BasicAuth | None]":
+    """Take user:password@ out of Fulluri and return it as BasicAuth in UTF-8.
+
+    aiohttp encodes credentials from the URL as Latin-1 (BasicAuth.from_url),
+    the Miniserver expects UTF-8: with an umlaut in the password every value
+    got HTTP 401 and the Miniserver's firewall then blocked the LoxBerry
+    (#1676). Fulluri carries the credentials URL-encoded. Without them in the
+    URL, debug logging no longer shows the password either."""
+    parts = urlsplit(fulluri)
+    if "@" not in parts.netloc:
+        return fulluri, None
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    stripped = urlunsplit((parts.scheme, hostport, parts.path, parts.query, parts.fragment))
+    user, _, password = userinfo.partition(":")
+    user = unquote(user, encoding="utf-8")
+    password = unquote(password, encoding="utf-8")
+    if not user and not password:
+        return stripped, None
+    return stripped, aiohttp.BasicAuth(user, password, encoding="utf-8")
 
 def parse_subscriptions(subs_data: dict) -> list:
     """Subscriptions from subscriptions.json. A topic or JSON path that is not
@@ -351,6 +373,7 @@ async def send_http(session: aiohttp.ClientSession, ms: dict,
     try:
         async with session.get(
             url,
+            auth=ms.get("auth"),
             timeout=aiohttp.ClientTimeout(total=5),
             ssl=ssl_param
         ) as resp:
@@ -1317,6 +1340,7 @@ async def ms_reboot_check(session, ms_id: str) -> None:
     ssl_param = False if ms.get("use_https") else None
     try:
         async with session.get(ms["fulluri"] + "/dev/lan/txp",
+                               auth=ms.get("auth"),
                                timeout=aiohttp.ClientTimeout(total=5),
                                ssl=ssl_param) as resp:
             status = resp.status

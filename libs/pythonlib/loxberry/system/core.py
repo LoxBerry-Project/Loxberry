@@ -24,6 +24,7 @@ import re
 import socket
 import sys
 import time
+import urllib.parse
 from datetime import datetime
 
 __version__ = "4.0.0.14"
@@ -512,16 +513,40 @@ def get_ftpport(msnr=1) -> "str | int | None":
     return ms["FTPPort"]
 
 
+def _split_url_credentials(url: str):
+    """Split user:password@ off a Miniserver URL.
+
+    Returns (url without the user info, (user, password) as UTF-8 bytes or
+    None). requests and aiohttp encode credentials taken from the URL as
+    Latin-1, the Miniserver expects UTF-8: a password with an umlaut got
+    HTTP 401, one with a character outside Latin-1 (e.g. the euro sign) an
+    exception (#1676). FullURI carries the credentials URL-encoded.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if "@" not in parts.netloc:
+        return url, None
+    userinfo, _, hostport = parts.netloc.rpartition("@")
+    stripped = urllib.parse.urlunsplit((parts.scheme, hostport, parts.path, parts.query, parts.fragment))
+    user, _, password = userinfo.partition(":")
+    user = urllib.parse.unquote(user, encoding="utf-8")
+    password = urllib.parse.unquote(password, encoding="utf-8")
+    if not user and not password:
+        return stripped, None
+    return stripped, (user.encode("utf-8"), password.encode("utf-8"))
+
+
 def _query_miniserver_ftpport(ms: dict) -> "str | None":
     """Ask the Miniserver for its FTP port via /dev/cfg/ftp."""
     try:
         import requests
     except Exception:
         return None
-    uri = ms.get("FullURI_RAW") or ms.get("FullURI")
+    # FullURI, not FullURI_RAW: the raw credentials are not URL-encoded, a
+    # password with '#', '/' or '@' would break the URL.
+    uri = ms.get("FullURI") or ms.get("FullURI_RAW")
     if not uri:
         return None
-    url = uri.rstrip("/") + "/dev/cfg/ftp"
+    url, auth = _split_url_credentials(uri.rstrip("/") + "/dev/cfg/ftp")
     # Loxone Miniservers present a self-signed certificate, so TLS verification
     # is disabled here (same as LoxBerry::IO). Silence the resulting warning.
     try:
@@ -531,7 +556,7 @@ def _query_miniserver_ftpport(ms: dict) -> "str | None":
     except Exception:
         pass
     try:
-        resp = requests.get(url, timeout=5, verify=False)
+        resp = requests.get(url, auth=auth, timeout=5, verify=False)
         if resp.status_code < 200 or resp.status_code >= 300:
             return None
         m = re.search(r'value="([^"]*)"', resp.text)
