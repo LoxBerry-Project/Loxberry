@@ -28,5 +28,6 @@ comm -12 /tmp/wanted.txt /tmp/available.txt > /tmp/install.txt
 echo "Installing $(wc -l < /tmp/install.txt) of $(wc -l < /tmp/wanted.txt) packages from $list"
 comm -23 /tmp/wanted.txt /tmp/available.txt | sed 's/^/  not available: /'
 
+# mosquitto: libs/perllib/t/mqtt_retained.t runs against a real broker
 xargs -a /tmp/install.txt apt-get install -y -qq --no-install-recommends \
-	git ca-certificates > /dev/null
+	git ca-certificates mosquitto > /dev/null

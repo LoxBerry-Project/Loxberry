@@ -44,6 +44,20 @@
 </div>
 <div><p><small><TMPL_VAR MQTT.FINDER_HINT></small></p></div>
 
+<!-- Manual clean-up of retained messages (#1575). Nothing is deleted without
+     the user's selection and confirmation; see LoxBerry::MQTTRetained. -->
+<details class="lb-collapsible" id="retained_cleanup" style="margin-bottom:8px">
+	<summary><TMPL_VAR MQTT.FINDER_RETAINED_TITLE></summary>
+	<div class="lb-collapsible-content">
+		<p style="font-size:var(--lb-font-sm)"><TMPL_VAR MQTT.FINDER_RETAINED_DESC></p>
+		<p id="retained_external" style="display:none;color:#b91c1c;font-weight:bold"><TMPL_VAR MQTT.FINDER_RETAINED_EXTERNAL></p>
+		<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+			<input class="lb-input" type="text" id="retained_filter" data-role="none" style="max-width:320px" placeholder="<TMPL_VAR MQTT.FINDER_RETAINED_FILTER>">
+			<button class="lb-btn lb-btn-sm" id="retained_scan" type="button" data-role="none"><TMPL_VAR MQTT.FINDER_RETAINED_SCAN></button>
+		</div>
+		<div id="retained_result" style="margin-top:8px"></div>
+	</div>
+</details>
 <div id="countContainer" class="countContainer"><TMPL_VAR MQTT.FINDER_LOADING></div>
 
 <div id="dataContainer">
@@ -401,4 +415,107 @@ function getSelectedText() {
 	};
 })(jQuery);
 
+</script>
+
+<script>
+// Manual clean-up of retained messages (#1575)
+$(function () {
+	var L = {
+		found:     '<TMPL_VAR MQTT.FINDER_RETAINED_FOUND>',
+		none:      '<TMPL_VAR MQTT.FINDER_RETAINED_NONE>',
+		truncated: '<TMPL_VAR MQTT.FINDER_RETAINED_TRUNCATED>',
+		selectall: '<TMPL_VAR MQTT.FINDER_RETAINED_SELECTALL>',
+		del:       '<TMPL_VAR MQTT.FINDER_RETAINED_DELETE>',
+		confirm:   '<TMPL_VAR MQTT.FINDER_RETAINED_CONFIRM>',
+		deleted:   '<TMPL_VAR MQTT.FINDER_RETAINED_DELETED>',
+		skipped:   '<TMPL_VAR MQTT.FINDER_RETAINED_SKIPPED>',
+		error:     '<TMPL_VAR MQTT.FINDER_RETAINED_ERROR>',
+		searching: '<TMPL_VAR MQTT.FINDER_LOADING>'
+	};
+	var rFilter = '', rTopics = [], rMessage = '';
+
+	function esc(s) {
+		return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+	}
+	// fmt('%1 of %2', a, b)
+	function fmt(text) {
+		var args = arguments;
+		return text.replace(/%(\d)/g, function (m, i) { return args[i] != null ? args[i] : m; });
+	}
+	function selected() {
+		return $('#retained_result .retained-cb:checked').map(function () {
+			return rTopics[+$(this).attr('data-i')].topic;
+		}).get();
+	}
+	function updateDeleteButton() {
+		var n = selected().length;
+		$('#retained_delete').prop('disabled', !n).text(L.del + ' (' + n + ')');
+		var all = $('#retained_result .retained-cb').length;
+		$('#retained_all').prop({ checked: n > 0 && n === all, indeterminate: n > 0 && n < all });
+	}
+	function render(r) {
+		var html = rMessage ? '<p><strong>' + esc(rMessage) + '</strong></p>' : '';
+		if (r.error) {
+			$('#retained_result').html(html + '<p style="color:#b91c1c">' + esc(L.error + r.error) + '</p>');
+			return;
+		}
+		rFilter = r.filter;
+		rTopics = r.topics || [];
+		$('#retained_external').toggle(!!r.external);
+		if (!rTopics.length) {
+			$('#retained_result').html(html + '<p>' + esc(fmt(L.none, rFilter)) + '</p>');
+			return;
+		}
+		html += '<p>' + esc(fmt(L.found, rTopics.length, rFilter))
+		     + (r.truncated ? ' ' + esc(fmt(L.truncated, rTopics.length)) : '') + '</p>';
+		html += '<label style="font-size:var(--lb-font-sm)"><input type="checkbox" id="retained_all" data-role="none" checked> ' + esc(L.selectall) + '</label>';
+		html += '<div style="max-height:50vh;overflow:auto;border:var(--lb-border);border-radius:var(--lb-radius);margin:6px 0">';
+		html += '<table style="width:100%;border-collapse:collapse;font-size:var(--lb-font-sm)">';
+		rTopics.forEach(function (t, i) {
+			html += '<tr style="border-bottom:1px solid var(--lb-gray-100)">'
+			     + '<td style="width:20px;padding:3px 6px"><input type="checkbox" class="retained-cb" data-role="none" data-i="' + i + '" checked></td>'
+			     + '<td style="padding:3px 6px;font-family:var(--lb-font-mono);word-break:break-all">' + esc(t.topic) + '</td>'
+			     + '<td style="padding:3px 6px;word-break:break-all;color:var(--lb-gray-600)">' + esc(t.value) + '</td></tr>';
+		});
+		html += '</table></div>';
+		html += '<button class="lb-btn lb-btn-sm" id="retained_delete" type="button" data-role="none"></button>';
+		$('#retained_result').html(html);
+		updateDeleteButton();
+	}
+	function scan(filter) {
+		$('#retained_scan').prop('disabled', true);
+		if (!rMessage) $('#retained_result').text(L.searching);
+		$.post('ajax/ajax-mqtt-retained.cgi', { action: 'scan', filter: filter })
+			.done(render)
+			.fail(function (x) { render({ error: x.status + ' ' + x.statusText }); })
+			.always(function () { $('#retained_scan').prop('disabled', false); rMessage = ''; });
+	}
+
+	$('#retained_scan').on('click', function () {
+		var f = $.trim($('#retained_filter').val());
+		if (f) { rMessage = ''; scan(f); }
+	});
+	$('#retained_filter').on('keydown', function (e) {
+		if (e.key === 'Enter') { e.preventDefault(); $('#retained_scan').trigger('click'); }
+	});
+	$('#retained_result').on('change', '.retained-cb', updateDeleteButton);
+	$('#retained_result').on('change', '#retained_all', function () {
+		$('#retained_result .retained-cb').prop('checked', this.checked);
+		updateDeleteButton();
+	});
+	$('#retained_result').on('click', '#retained_delete', function () {
+		var topics = selected();
+		if (!topics.length || !window.confirm(fmt(L.confirm, topics.length, rFilter))) return;
+		var $b = $(this).prop('disabled', true);
+		$.post('ajax/ajax-mqtt-retained.cgi', { action: 'delete', filter: rFilter, topics: JSON.stringify(topics) })
+			.done(function (r) {
+				if (r.error) { render(r); return; }
+				rMessage = fmt(L.deleted, r.deleted.length)
+				         + (r.skipped.length ? ' ' + fmt(L.skipped, r.skipped.length) : '');
+				scan(rFilter);   // show what is left
+			})
+			.fail(function (x) { render({ error: x.status + ' ' + x.statusText }); $b.prop('disabled', false); });
+	});
+});
 </script>
