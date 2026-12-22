@@ -223,7 +223,7 @@ unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/
 {
 	# Remember which modules this update enables itself, so that a failure
 	# leaves Apache exactly as it was (also if one of the modules is the cause).
-	my @flmods    = qw(request session session_cookie session_crypto auth_form);
+	my @flmods    = qw(request session session_cookie session_crypto auth_form headers);
 	my @flnewmods = grep { !-e "$lbhomedir/system/apache2/mods-enabled/$_.load" } @flmods;
 	LOGINF "Apache modules enabled by this update: " . ( @flnewmods ? "@flnewmods" : "none (all were enabled already)" );
 
