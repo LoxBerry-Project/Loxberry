@@ -1144,6 +1144,7 @@ sub check_securepin
 	my $pinerror_file = "$lbhomedir/log/system_tmpfs/securepin.errors";
 	my $pinerrobj;
 	my $pinerr;
+	my $nocounter;
 	
 	#open (my $fh, "<" , "$LoxBerry::System::lbsconfigdir/securepin.dat") or 
 	#	do {
@@ -1176,7 +1177,22 @@ sub check_securepin
 	#	}
 	#}
 	
-	if (-e $pinerror_file) {
+	# An unreadable counter file (e.g. only NUL bytes after a power failure)
+	# makes LoxBerry::JSON die, so the PIN would never be checked again.
+	# Discard such a file. The shared lock waits for a running write().
+	if ( open(my $fh, '<', $pinerror_file) ) {
+		require JSON;
+		flock($fh, 1);
+		my $content = do { local $/; <$fh> };
+		close($fh);
+		if ( length($content) and ref(eval { JSON::from_json($content) }) ne 'HASH' ) {
+			print STDERR "check_securepin: Discarding unreadable $pinerror_file\n";
+			# If it can neither be removed nor emptied, check the PIN without counter
+			$nocounter = !( unlink($pinerror_file) or truncate($pinerror_file, 0) );
+		}
+	}
+	
+	if (-e $pinerror_file and !$nocounter) {
 		require LoxBerry::JSON;
 		$pinerrobj = LoxBerry::JSON->new();
 		$pinerr = $pinerrobj->open(filename => $pinerror_file);
@@ -1214,6 +1230,7 @@ sub check_securepin
 	#	return (undef);
 	} else {
 		# Not equal
+		return (1) if ($nocounter);
 		require LoxBerry::JSON;
 		$pinerrobj = LoxBerry::JSON->new();
 		$pinerr = $pinerrobj->open(filename => $pinerror_file, writeonclose => 1);
