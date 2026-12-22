@@ -1,20 +1,24 @@
 #!/bin/sh
 # Prints the passphrase that encrypts the session cookie of the web interface
 # login (system/apache2/conf-available/loxberry-formlogin.conf). Apache calls
-# this when it loads its configuration. The passphrase is unique per LoxBerry
-# and created on first use.
+# this as root when it loads its configuration. The passphrase is unique per
+# LoxBerry and created on first use.
 #
 # Apache does not start without a passphrase, so this always prints one.
 #
-# The key file travels with config/system: a cloned SD card image or a restored
-# backup has the same passphrase as its source, so a session cookie of one
-# device is accepted by the other (for users whose password is the same there).
-# Delete the key file and restart Apache to get a new passphrase.
+# The session cookie contains the username and password of the web interface.
+# Whoever can read the key can decrypt a cookie. Therefore the key is NOT kept
+# below /opt/loxberry: config/system belongs to the user loxberry (plugins run
+# as that user), and resetpermissions.sh hands every file there to loxberry.
+# /etc/loxberry is created for root only. The key is not part of a LoxBerry
+# backup; a restored system simply gets a new one (everybody signs in again).
+# A cloned SD card image has the same key as its source - delete the key file
+# and restart Apache to get a new one.
 #
-# Usage: apache-session-secret.sh <lbhomedir>
+# Usage: apache-session-secret.sh [keyfile]
 
-LBHOME="${1:-${LBHOMEDIR:-/opt/loxberry}}"
-KEYFILE="$LBHOME/config/system/apache-session.key"
+KEYFILE="${1:-/etc/loxberry/apache-session.key}"
+KEYDIR=$(dirname "$KEYFILE")
 
 newkey() {
 	head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n'
@@ -22,8 +26,7 @@ newkey() {
 
 if [ ! -s "$KEYFILE" ]; then
 	umask 077
-	# mktemp, because this runs as root in a folder that belongs to loxberry:
-	# never write through a file name that could have been placed there
+	[ -d "$KEYDIR" ] || mkdir -p "$KEYDIR" 2>/dev/null
 	TMPFILE=$(mktemp "$KEYFILE.XXXXXX" 2>/dev/null)
 	if [ -n "$TMPFILE" ]; then
 		newkey > "$TMPFILE" && [ -s "$TMPFILE" ] && mv -f "$TMPFILE" "$KEYFILE"
@@ -32,9 +35,10 @@ if [ ! -s "$KEYFILE" ]; then
 fi
 
 if [ ! -s "$KEYFILE" ] || [ ! -r "$KEYFILE" ]; then
-	# Read-only or full filesystem: Apache must still start, so hand out a
-	# passphrase that is not stored. Logins then end with every Apache restart.
-	echo "apache-session-secret.sh: cannot create $KEYFILE, using a temporary passphrase" >&2
+	# Read-only or full filesystem, or not started as root (apache2ctl
+	# configtest as another user): hand out a passphrase that is not stored.
+	# If Apache runs with it, logins end with every Apache restart.
+	echo "apache-session-secret.sh: cannot read or create $KEYFILE, using a temporary passphrase" >&2
 	newkey
 	exit 0
 fi

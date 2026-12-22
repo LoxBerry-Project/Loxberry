@@ -214,6 +214,12 @@ if ( $gwversion ne '2' ) {
 LOGINF "Enabling the login page of the web interface...";
 copy_to_loxberry('/system/apache2/conf-available/loxberry-formlogin.conf');
 
+# The key of the session cookie lives in /etc/loxberry (root only), created by
+# sbin/apache-session-secret.sh on Apache's start. A key file in config/system
+# can only come from a test install of an earlier version of this change - it
+# is readable for the user loxberry there, so it is not used any more.
+unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/system/apache-session.key" );
+
 {
 	# Remember which modules this update enables itself, so that a failure
 	# leaves Apache exactly as it was (also if one of the modules is the cause).
@@ -253,6 +259,7 @@ copy_to_loxberry('/system/apache2/conf-available/loxberry-formlogin.conf');
 		sleep(2);
 		if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
 			LOGOK "Final state: Apache restarted - the login page is active.";
+			LOGINF "Note: a browser link or bookmark with credentials in the address (http://user:password\@loxberry/admin/...) now opens the login page. Use /auth/ instead of /admin/ in such links - /auth/ keeps Basic auth. Scripts, curl and the Miniserver are not affected.";
 		} else {
 			LOGERR "Apache is not running after enabling the login page - undoing the change...";
 			$flrollback->();

@@ -28,7 +28,7 @@ if ( ( $ENV{QUERY_STRING} // '' ) =~ /^req=([^&]*)&qs=(.*)$/s ) {
 my $failed = 0;
 my $target = '';
 
-if ( $req =~ m{^/(?:admin|auth)/dologin$} ) {
+if ( $req =~ m{^/admin/dologin$} ) {
 	# Apache sent us back from the login handler: wrong username or password.
 	# The page that was requested originally travels in t=
 	$failed = 1;
@@ -71,15 +71,16 @@ print $cgi->header(
 print $template->output();
 exit;
 
-# Only pages of the web interface itself are accepted as the page to open after
-# the login - never another host, and not the login/logout handlers.
+# Only pages below /admin/ are accepted as the page to open after the login -
+# never another host, and not the login/logout handlers. (/auth/ always uses
+# Basic auth and never leads here.)
 sub target_ok
 {
 	my ($t) = @_;
 	return 0 if !defined $t or $t eq '';
-	return 0 if $t !~ m{^/(?:admin|auth)/};
+	return 0 if $t !~ m{^/admin/};
 	return 0 if $t =~ m{[\x00-\x1f\\]};
-	return 0 if $t =~ m{^/(?:admin|auth)/(?:dologin|logout)(?:$|\?)};
+	return 0 if $t =~ m{^/admin/(?:dologin|logout)(?:$|\?)};
 	return 1;
 }
 
