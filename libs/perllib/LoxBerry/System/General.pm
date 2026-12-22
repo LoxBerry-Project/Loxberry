@@ -126,6 +126,8 @@ sub _json2cfg
 		push ( @miniservers, 'CREDENTIALS_RAW='.$ms->{Credentials_raw} );
 		push ( @miniservers, 'NOTE='.$ms->{Note} );
 		push ( @miniservers, 'PORT='.$ms->{Port} );
+		push ( @miniservers, 'PORTHTTPS='.($ms->{Porthttps} || 443) );
+		push ( @miniservers, 'PREFERHTTPS='.($ms->{Preferhttps} // '') );
 		push ( @miniservers, 'USECLOUDDNS='.$ms->{Useclouddns} );
 		push ( @miniservers, 'CLOUDURLFTPPORT='.$ms->{Cloudurlftpport} );
 		push ( @miniservers, 'CLOUDURL='.$ms->{Cloudurl} );
