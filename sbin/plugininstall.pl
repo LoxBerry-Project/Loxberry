@@ -1235,9 +1235,8 @@ sub install {
 	}
 
 	# Special apt file for different Debian major versions (e.g. bullseye, bookworm)
-	my $debian_version=`cat /etc/debian_version | cut -d '.' -f 1`;
-	chomp ($debian_version);
-	if ( $debian_version != "" && -e "$tempfolder/dpkg/apt$debian_version" ) {
+	my $debian_version = LoxBerry::Update::debian_major();
+	if ( $debian_version && -e "$tempfolder/dpkg/apt$debian_version" ) {
 		$aptfile="$tempfolder/dpkg/apt$debian_version";
 	}
 

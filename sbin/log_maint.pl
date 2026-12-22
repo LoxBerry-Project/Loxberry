@@ -470,9 +470,10 @@ sub prelogcleanup {
 
 sub postlogcleanup {
 	# Take care for Apache
-	qx {$bins->\{SUDO\} -n /etc/init.d/apache2 status >/dev/null};
+	# systemctl instead of /etc/init.d: Debian 14 (Forky) drops SysV support (#1661)
+	qx {$bins->\{SUDO\} -n /bin/systemctl is-active --quiet apache2};
 	if ($? eq "0") {
-		qx {$bins->\{SUDO\} -n /etc/init.d/apache2 reload > /dev/null};
+		qx {$bins->\{SUDO\} -n /bin/systemctl reload apache2 > /dev/null};
 	}
 	return();
 }
