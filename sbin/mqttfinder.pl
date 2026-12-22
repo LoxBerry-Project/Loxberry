@@ -65,6 +65,9 @@ LOGSTART "MQTT Finder started";
 
 # Create monitor to handle config file changes
 my $monitor = File::Monitor->new();
+# Watch only once: watch() on a watched file starts over, so scan() would never
+# report a change
+$monitor->watch( $cfgfile );
 
 # Open Unix socket
 my $unixsock = open_unix_socket( $unixsocketpath );
@@ -150,10 +153,6 @@ sub read_config
 	my $configs_changed = 0;
 	$nextconfigpoll = time+5;
 	
-	
-	# # Watch config config
-	$monitor->watch( $cfgfile );
-	# $monitor->watch( $credfile );
 	
 	my @changes = $monitor->scan;
 	
