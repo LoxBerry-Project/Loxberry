@@ -5,7 +5,7 @@ header("Cache-Control: no-cache, must-revalidate, post-check=0, pre-check=0");
 header("Cache-Control: max-age=0");
 header("Pragma: no-cache");
 require_once "loxberry_system.php";
-$ini = parse_ini_file(LBSCONFIGDIR . "/general.cfg",TRUE,INI_SCANNER_RAW);
+LBSystem::read_generaljson(); // sets $cfg
 if ( lbfriendlyname() === "") {
 	$lbname = lbhostname();
 } else {
@@ -25,9 +25,9 @@ if ( lbfriendlyname() === "") {
     <manufacturerURL>https://wiki.loxberry.de</manufacturerURL>
     <modelDescription>Loxberry</modelDescription>
     <modelName>Loxberry</modelName>
-    <modelNumber><?php echo $ini['BASE']['VERSION']; ?></modelNumber>
+    <modelNumber><?php echo LBSystem::lbversion(); ?></modelNumber>
     <modelURL>https://wiki.loxberry.de</modelURL>
-    <UDN>uuid:<?php echo $ini['SSDP']['UUID']; ?></UDN>
+    <UDN>uuid:<?php echo $cfg->Ssdp->Uuid ?? ''; ?></UDN>
     <iconList>
       <icon>
         <mimetype>image/png</mimetype>

@@ -38,7 +38,6 @@ my $scriptversion="3.0.0.4";
 
 # Global vars
 my $update_path = '/tmp/pluginsupdate';
-my $cfg = new Config::Simple("$lbsconfigdir/general.cfg");
 my $bins = LoxBerry::System::get_binaries();
 my @plugins = LoxBerry::System::get_plugins();
 my $endpointrelease;
