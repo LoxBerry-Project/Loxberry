@@ -93,11 +93,13 @@ if ($cgi->param("saveformdata")) {
 	$maintemplate->param("SAVE", 1);
 
 	# Credits
-	my $file=$cgi->param("serverip");
-	my $username=$cgi->param("username");
-	my $password=$cgi->param("password");
+	my $file=$cgi->param("serverip") // "";
+	my $username=$cgi->param("username") // "";
+	my $password=$cgi->param("password") // "";
 	my $type=$cgi->param("type");
-        open(F,">$lbhomedir/system/samba/credentials/$file");
+	$file =~ s/^\s+|\s+$//g;
+	check_server($file, $type);
+        open(F,'>',"$lbhomedir/system/samba/credentials/$file");
         print F <<EOF;
 uid=1001
 gid=1001
@@ -106,7 +108,7 @@ password=$password
 EOF
         close (F);
 
-	qx(ln -f -s /media/$type/$file $lbhomedir/system/storage/$type/$file 2>/dev/null);
+	system('ln', '-f', '-s', "/media/$type/$file", "$lbhomedir/system/storage/$type/$file");
 
 	# Check read state
 	qx(sudo /etc/init.d/autofs restart);
@@ -133,18 +135,18 @@ if ($param_a eq "add") {
 # Remove server?
 if ($param_a eq "del") {
 
-	my @fields = split(/\|/, $cgi->param("server"));
-	my $server = $fields[0];
-	my $type = $fields[1];
-	if ($cgi->param("q") ne "y") {
+	if (($cgi->param("q") // "") ne "y") {
+		my ($server, $type) = split(/\|/, $cgi->param("server") // "");
+		check_server($server, $type);
 		$maintemplate->param("SELFURL", "/admin/system/netshares.cgi?a=del&s=$server&t=$type");
 		$maintemplate->param("SERVER", $server);
 		$maintemplate->param("QUESTION", 1);
 	} else {
 		my $server = $cgi->param("s");
 		my $type = $cgi->param("t");
-		qx(rm -f $lbhomedir/system/storage/$type/$server 2>/dev/null);
-		qx(rm -f $lbhomedir/system/samba/credentials/$server 2>/dev/null);
+		check_server($server, $type);
+		unlink("$lbhomedir/system/storage/$type/$server");
+		unlink("$lbhomedir/system/samba/credentials/$server");
 		$maintemplate->param("DEL", 1);
 	}
 
@@ -244,3 +246,29 @@ undef $maintemplate;
 LoxBerry::Web::lbfooter();
 
 exit;
+
+##########################################################################
+# Server name and share type become part of file names and commands. Host
+# names (also with umlauts) and IP addresses (also IPv6 with zone) are allowed.
+##########################################################################
+
+sub check_server
+{
+	my ($server, $type) = @_;
+
+	return if (defined $server && $server =~ /\A[A-Za-z0-9_:\x80-\xff][A-Za-z0-9._:%\x80-\xff-]*\z/
+		&& defined $type && $type =~ /\A[A-Za-z0-9_-]+\z/);
+
+	my $errtemplate = HTML::Template->new(
+		filename => "$lbstemplatedir/error.html",
+		global_vars => 1,
+		loop_context_vars => 1,
+		die_on_bad_params=> 0,
+		%htmltemplate_options,
+	);
+	LoxBerry::System::readlanguage($errtemplate);
+	$errtemplate->param("ERROR", $SL{'NETSHARES.MSG_VAL_INVALID_IP'});
+	print $errtemplate->output();
+	LoxBerry::Web::lbfooter();
+	exit;
+}
