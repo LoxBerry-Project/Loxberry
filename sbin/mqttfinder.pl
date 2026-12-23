@@ -181,12 +181,13 @@ sub read_config
 
 	# General.json Config file
 	$json = LoxBerry::JSON->new();
-	$cfg = $json->open(filename => $cfgfile, readonly => 1);
+	my $newcfg = eval { $json->open(filename => $cfgfile, readonly => 1) };
 
-	if(!$cfg) {
+	if(!$newcfg or !$newcfg->{Mqtt}) {
 		LOGCRIT "Could not read json configuration. Possibly not a valid json?";
 		return;
 	}
+	$cfg = $newcfg;
 
 	# Clear topic cache when broker connection changes
 	if( defined $old_brokerhost &&
