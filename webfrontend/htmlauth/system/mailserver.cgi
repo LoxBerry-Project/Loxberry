@@ -244,6 +244,7 @@ sub save
 			die("SMTP User missing\n") if (!$R::smtpuser);
 			die("SMTP Password missing\n") if (!$R::smtppass);
 		}
+		check_params();
 	}
 	
 	$mailobj->write();
@@ -323,6 +324,25 @@ sub checksecpin
 	}
 
 	return $response{error};
+
+}
+
+#####################################################
+# Check form data. The values become lines of the mail
+# configuration and arguments of the mail program.
+#####################################################
+sub check_params
+{
+
+	# One address, as in the form. mailx takes names with | / + in front of
+	# the @ as a program or file, and a leading - as an option.
+	my $address = qr/\A(?![-+])[^\s\x00-\x1f\x7f"(),:;<>\[\]\\@|\/]+\@[A-Za-z0-9._:\[\]\x80-\xff-]+\z/;
+
+	die($SL{'MAILSERVER.MSG_VAL_INVALID_EMAIL'}."\n") if (($R::email // "") !~ $address);
+	die($SL{'MAILSERVER.MSG_VAL_INVALID_EMAIL'}."\n") if ($R::email_from && $R::email_from !~ $address);
+	die($SL{'MAILSERVER.MSG_VAL_INVALID_SMTP'}."\n") if (($R::smtpserver // "") !~ /\A[^\x00-\x1f\x7f]+\z/);
+	die($SL{'MAILSERVER.MSG_VAL_INVALID_PORT'}."\n") if (($R::smtpport // "") !~ /\A[0-9]{1,5}\z/);
+	die("Control characters are not allowed in SMTP user and password\n") if (grep { defined && /[\x00-\x1f\x7f]/ } $R::smtpuser, $R::smtppass);
 
 }
 
@@ -435,9 +455,18 @@ sub sendtestmail
 	my $message = $SL{'MAILSERVER.TESTMAIL_CONTENT'};
 
 	# Send test mail
-	my $result = qx(echo "$message" | $mailbin -a "$headerfrom" -a "$contenttype" -s "$subject" -v $R::email 2>&1);
+	require IPC::Open3;
+	local $SIG{PIPE} = 'IGNORE';
+	my $result = eval {
+		my $pid = IPC::Open3::open3(my $in, my $out, undef, $mailbin, '-a', $headerfrom, '-a', $contenttype, '-s', $subject, '-v', $R::email);
+		print $in "$message\n";
+		close($in);
+		my $output = do { local $/; <$out> };
+		waitpid($pid, 0);
+		$output;
+	};
 
-	return $result;
+	return $result // $@;
 	
 }
 
@@ -458,6 +487,8 @@ sub testmail_htmlout
 	# Output
 	print "Content-type: text/html; charset=utf-8\n\n";
 
+	require HTML::Entities;
+	$result = HTML::Entities::encode_entities($result, '<>&"');
 	$result =~ s/\n/<br>/g if (!$lf);
 	print '<p>' . $SL{'MAILSERVER.MSG_TEST_INTRO'} . '</p>';
 	print '<div style="font-size:80%;  font-family: "Lucida Console", "Lucida Sans Typewriter", monaco, "Bitstream Vera Sans Mono", monospace;">';
@@ -471,6 +502,12 @@ sub testmail_button
 {
 
 	%SL = LoxBerry::System::readlanguage();
+
+	eval { check_params(); };
+	if ($@) {
+		print "Content-type: text/html; charset=utf-8\n\n<p>$@</p>";
+		exit;
+	}
 
 	createtmpconfig();
 	installtmpconfig();
