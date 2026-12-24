@@ -195,7 +195,15 @@ elseif ( $ajax == 'getpids' ) {
 		// Custom broker — TCP reachability check
 		$brokerhost = $generalcfg['Mqtt']['Brokerhost'] ?? 'localhost';
 		$brokerport = (int)($generalcfg['Mqtt']['Brokerport'] ?? 1883);
-		$fp = @fsockopen($brokerhost, $brokerport, $errno, $errstr, 3);
+		// A TLS broker expects a handshake: a bare TCP connect makes it log
+		// "Protocol error" on every check. Only reachability is checked here,
+		// so the certificate is not validated.
+		if (is_enabled($generalcfg['Mqtt']['TlsExternalEnabled'] ?? 'false')) {
+			$ctx = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]]);
+			$fp = @stream_socket_client("tls://$brokerhost:$brokerport", $errno, $errstr, 3, STREAM_CLIENT_CONNECT, $ctx);
+		} else {
+			$fp = @fsockopen($brokerhost, $brokerport, $errno, $errstr, 3);
+		}
 		if ($fp) {
 			fclose($fp);
 			$pids['mosq_reachable'] = true;
