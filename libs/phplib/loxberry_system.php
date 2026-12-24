@@ -1121,6 +1121,21 @@ public static function plugindb_changed_time()
 
 		$pinerror_file = LBHOMEDIR . "/log/system_tmpfs/securepin.errors";
 
+		// PIN checks are processed in turn (lock shared by the Perl, PHP and Python
+		// versions). A check which cannot start in time returns "locked".
+		$pinlock = @fopen(dirname($pinerror_file), 'r');
+		if ($pinlock) {
+			$until = microtime(true) + 20;
+			while (!flock($pinlock, LOCK_EX | LOCK_NB)) {
+				if (microtime(true) >= $until) {
+					error_log("SecurePIN check is busy, please try again later");
+					fclose($pinlock);
+					return 3;
+				}
+				usleep(100000);
+			}
+		}
+
 		if (file_exists($pinerror_file)) {
 			$pinerr = json_decode(file_get_contents($pinerror_file), true);
 			if (!is_array($pinerr)) { $pinerr = array(); }
@@ -1128,6 +1143,7 @@ public static function plugindb_changed_time()
 			if (isset($pinerr['locked']) && $pinerr['locked']) {
 				if (time() < ($pinerr['locked'] + 5 * 60)) {
 					error_log("SecurePIN is locked");
+					if ($pinlock) { fclose($pinlock); }
 					sleep(3);
 					return 3;
 				} else {
@@ -1135,7 +1151,7 @@ public static function plugindb_changed_time()
 					unset($pinerr['failure_count']);
 				}
 			}
-			file_put_contents($pinerror_file, json_encode($pinerr));
+			@file_put_contents($pinerror_file, json_encode($pinerr));
 		}
 
 		LBSystem::execute("sudo " . $lbssbindir . "/credentialshandler.pl checksecurepin " . escapeshellarg($securepin), $exitcode);
@@ -1155,14 +1171,18 @@ public static function plugindb_changed_time()
 			sleep($pinerr['failure_count']);
 			$pinerr['failure_count'] += 1;
 			if (empty($pinerr['failure_time'])) { $pinerr['failure_time'] = time(); }
+			$result = 1;
 			if ($pinerr['failure_count'] > 5) {
 				error_log("SecurePIN was locked");
 				$pinerr['locked'] = time();
-				file_put_contents($pinerror_file, json_encode($pinerr));
-				return 3;
+				$result = 3;
 			}
-			file_put_contents($pinerror_file, json_encode($pinerr));
-			return 1;
+			$json = json_encode($pinerr);
+			@file_put_contents($pinerror_file, $json);
+			// Check that the counter was written
+			clearstatcache();
+			if (@file_get_contents($pinerror_file) !== $json) { sleep(10); }
+			return $result;
 		}
 	}
 
