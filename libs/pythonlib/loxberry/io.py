@@ -51,7 +51,8 @@ def mshttp_call(msnr, command):
     ms = _ms(msnr)
     if ms is None:
         return (None, 601, None)
-    url, auth = _split_url_credentials(ms["FullURI"] + command)
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3
@@ -76,7 +77,8 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
         info.update(code=601, error=1,
                     message="Miniserver %s not found or configuration not finished" % msnr)
         return (None, info)
-    url, auth = _split_url_credentials(ms["FullURI"] + command)
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3

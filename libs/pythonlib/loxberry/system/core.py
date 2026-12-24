@@ -521,12 +521,16 @@ def _split_url_credentials(url: str):
     Latin-1, the Miniserver expects UTF-8: a password with an umlaut got
     HTTP 401, one with a character outside Latin-1 (e.g. the euro sign) an
     exception (#1676). FullURI carries the credentials URL-encoded.
+
+    Plain string handling, because urlsplit() raises ValueError for an address
+    like [ms.local:443] and drops tabs and newlines.
     """
-    parts = urllib.parse.urlsplit(url)
-    if "@" not in parts.netloc:
+    scheme, sep, rest = url.partition("://")
+    netloc = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if not sep or "@" not in netloc:
         return url, None
-    userinfo, _, hostport = parts.netloc.rpartition("@")
-    stripped = urllib.parse.urlunsplit((parts.scheme, hostport, parts.path, parts.query, parts.fragment))
+    userinfo = netloc.rpartition("@")[0]
+    stripped = scheme + sep + rest[len(userinfo) + 1:]
     user, _, password = userinfo.partition(":")
     user = urllib.parse.unquote(user, encoding="utf-8")
     password = urllib.parse.unquote(password, encoding="utf-8")
@@ -546,7 +550,8 @@ def _query_miniserver_ftpport(ms: dict) -> "str | None":
     uri = ms.get("FullURI") or ms.get("FullURI_RAW")
     if not uri:
         return None
-    url, auth = _split_url_credentials(uri.rstrip("/") + "/dev/cfg/ftp")
+    url, auth = _split_url_credentials(uri.rstrip("/"))
+    url += "/dev/cfg/ftp"
     # Loxone Miniservers present a self-signed certificate, so TLS verification
     # is disabled here (same as LoxBerry::IO). Silence the resulting warning.
     try:
