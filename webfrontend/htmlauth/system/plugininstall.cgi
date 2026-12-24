@@ -346,7 +346,16 @@ sub install {
 			(my $safe_url = $archiveurl) =~ s/'/'"'"'/g;
 			# Certificates are verified; https is not redirected to http. Errors go to the log.
 			my $tls = $archiveurl =~ m{\A\s*https://}i ? "--proto-redir =https" : "";
-			system("$bins->{CURL} -fsSL $tls --connect-timeout 10 --max-time 60 --retry 5 -o $lbsdatadir/tmp/uploads/$tempfile.zip '$safe_url' 2>&1");
+			my $curlresult = system("$bins->{CURL} -fsSL $tls --connect-timeout 10 --max-time 60 --retry 5 -o $lbsdatadir/tmp/uploads/$tempfile.zip '$safe_url' 2>&1");
+			if ($curlresult != 0) {
+				# The installer would start a new log and hide why the download failed
+				print "<ERROR> Could not download plugin archive (curl exit code " . ($curlresult >> 8) . ").\n";
+				if (open my $fh, '>', "/tmp/$tempfile.status") {
+					print $fh "2";
+					close $fh;
+				}
+				exit 1;
+			}
 		} else {
 			# File is already there
 		}
