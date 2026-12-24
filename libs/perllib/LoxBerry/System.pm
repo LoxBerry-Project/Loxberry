@@ -1177,7 +1177,21 @@ sub check_securepin
 	#	}
 	#}
 	
-	# An unreadable counter file (e.g. only NUL bytes after a power failure)
+	# PIN checks are processed in turn (lock shared by the Perl, PHP and Python
+	# versions). A check which cannot start in time returns "locked".
+	my $pinlock;
+	if ( open($pinlock, '<', "$lbhomedir/log/system_tmpfs") ) {
+		my $until = time + 20;
+		until ( flock($pinlock, 2 | 4) ) {    # exclusive, do not block
+			if ( time >= $until ) {
+				print STDERR "SecurePIN check is busy, please try again later\n";
+				return (3);
+			}
+			select(undef, undef, undef, 0.1);
+		}
+	}
+	
+	# An unreadable counter file (e.g. only NUL bytes)
 	# makes LoxBerry::JSON die, so the PIN would never be checked again.
 	# Discard such a file. The shared lock waits for a running write().
 	if ( open(my $fh, '<', $pinerror_file) ) {
@@ -1200,6 +1214,7 @@ sub check_securepin
 		if ( $pinerr and $pinerr->{locked} ) {
 			if( time < ($pinerr->{locked}+5*60) ) {
 				print STDERR "SecurePIN is locked";
+				close($pinlock) if ($pinlock);
 				sleep(3);
 				return (3);
 			} else {
@@ -1230,21 +1245,36 @@ sub check_securepin
 	#	return (undef);
 	} else {
 		# Not equal
-		return (1) if ($nocounter);
-		require LoxBerry::JSON;
-		$pinerrobj = LoxBerry::JSON->new();
-		$pinerr = $pinerrobj->open(filename => $pinerror_file, writeonclose => 1);
-		$pinerr->{failure_count} = 0 if (! $pinerr->{failure_count});
-		sleep($pinerr->{failure_count});
-		$pinerr->{failure_count} += 1;
-		
-		$pinerr->{failure_time} = time if (! $pinerr->{failure_time});
-		if( $pinerr->{failure_count} > 5) {
-			print STDERR "SecurePIN was locked";
-			$pinerr->{locked} = time;
-			return (3);
+		my $count = 0;
+		my $result = 1;
+		if (!$nocounter) {
+			require LoxBerry::JSON;
+			$pinerrobj = LoxBerry::JSON->new();
+			$pinerr = $pinerrobj->open(filename => $pinerror_file);
+			$pinerr->{failure_count} = 0 if (! $pinerr->{failure_count});
+			sleep($pinerr->{failure_count});
+			$count = $pinerr->{failure_count} += 1;
+			
+			$pinerr->{failure_time} = time if (! $pinerr->{failure_time});
+			if( $pinerr->{failure_count} > 5) {
+				print STDERR "SecurePIN was locked";
+				$pinerr->{locked} = time;
+				$result = 3;
+			}
+			$pinerrobj->write();
+			undef $pinerrobj;
 		}
-		return (1);
+		
+		# Check that the counter was written
+		my $stored;
+		if ( !$nocounter and open(my $fh, '<', $pinerror_file) ) {
+			require JSON;
+			local $/;
+			my $data = eval { JSON::from_json( scalar <$fh> ) };
+			$stored = ref($data) eq 'HASH' && ($data->{failure_count} // 0) == $count;
+		}
+		sleep(10) if (!$stored);
+		return ($result);
 	}
 }
 
