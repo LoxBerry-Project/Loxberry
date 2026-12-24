@@ -80,15 +80,26 @@ for my $good ('a.b-c_d@sub.example.org', "o'neil\@example.org", 'müller@example
 	like(slurp($maillog), qr/^arg=\Q$good\E$/m, "recipient $good");
 }
 
+# Several recipients separated by commas work as before: one argument per address
+for my $list ('a@example.org,b@example.org', 'a@example.org, b@example.org', ' a@example.org , b@example.org,') {
+	post('mailserver.cgi', %form, email => $list, action => 'testmail');
+	like(slurp($maillog), qr/^arg=-v\narg=a\@example\.org\narg=b\@example\.org\nmail=/m, "recipient list '$list'");
+	like(post('mailserver.cgi', %form, email => $list, action => 'setmailcfg', activate_mail => 1), qr/"error":0/, "save list '$list'");
+	like(slurp("$home/system/msmtp/aliases"), qr/^root: \Q$list\E$/m, "aliases keep the list '$list'");
+}
+
 for (@requests) {
 	my ($name, $cgi, @action) = @$_;
 	my @bad = (
 		[email => "a\@example.org; touch $canary"], [email => "\$(touch\${IFS}$canary)\@example.org"], [email => '-f@example.org'],
 		[email => '|cat@example.org'], [email => 'dir/file@example.org'], [email => "a\@example.org\nhost other"], [email => ''],
-		[email => 'a@example.org b@example.org'], [smtpport => "25\nhost other"], [smtpserver => "mail\nhost other"],
+		[email => 'a@example.org b@example.org'], [email => ','],
+		[email => "a\@example.org,\n b\@example.org"], [email => "a\@example.org, b\@example.org; touch $canary"],
+		[email => 'a@example.org,-f@example.org'], [email => 'a@example.org, |cat@example.org'], [email => 'a@example.org;b@example.org'],
+		[email => 'Name <a@example.org>'], [smtpport => "25\nhost other"], [smtpserver => "mail\nhost other"],
 		[smtpuser => "user\nhost other"], [smtppass => "pass\r\nhost other"],
 	);
-	push @bad, [email_from => "\"\$(touch $canary)\"\@example.org"], [email_from => "a\@example.org\nhost other"] if $cgi !~ m{^tools/};
+	push @bad, [email_from => 'a@example.org,b@example.org'], [email_from => "\"\$(touch $canary)\"\@example.org"], [email_from => "a\@example.org\nhost other"] if $cgi !~ m{^tools/};
 	for (@bad) {
 		my ($field, $value) = @$_;
 		(my $shown = "$name, $field '$value'") =~ s/\Q$home\E//g;
