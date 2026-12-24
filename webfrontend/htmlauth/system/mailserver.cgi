@@ -347,8 +347,11 @@ sub createtmpconfig
 		print F "auth off\n";
 	}
 
-	if ($R::smtpcrypt) {
+	# Port 465 always expects TLS from the first byte, all other ports use STARTTLS
+	my $implicit_tls = $R::smtpport == 465;
+	if ($R::smtpcrypt || $implicit_tls) {
 		print F "tls on\n";
+		print F "tls_starttls " . ($implicit_tls ? "off" : "on") . "\n";
 		print F "tls_trust_file /etc/ssl/certs/ca-certificates.crt\n"
 	} else {
 		print F "tls off\n";
