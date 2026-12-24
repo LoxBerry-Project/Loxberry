@@ -99,7 +99,11 @@ if ($cgi->param("saveformdata")) {
 	my $type=$cgi->param("type");
 	$file =~ s/^\s+|\s+$//g;
 	check_server($file, $type);
+	# A line break would add further lines to the file below
+	tr/\r\n//d for ($username, $password);
         open(F,'>',"$lbhomedir/system/samba/credentials/$file");
+	# Holds a password: only for the user itself
+	chmod 0600, \*F;
         print F <<EOF;
 uid=1001
 gid=1001
