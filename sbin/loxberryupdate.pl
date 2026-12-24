@@ -47,7 +47,6 @@ my $nobackup;
 my $nodiscspacecheck;
 my $keepinstallfiles;
 my $sha;
-my $syscfg;
 my $failed_script;
 my $stop_script_processing_version;
 my $jsonobj;
@@ -387,7 +386,6 @@ if( $failed_script ) {
 	LOGOK "All previously executed update scripts were successful.";
 }
 undef $jsonobj;
-undef $syscfg;
 
 LOGINF "Running update scripts...";
 
@@ -549,20 +547,10 @@ LOGINF "Commit SHA is updated to $sha" if ($sha);
 # Last but not least set the general.json to the new version.
 if (! $cgi->param('dryrun') ) {
 	
-	$syscfg = new Config::Simple("$lbsconfigdir/general.cfg") or 
-		do {
-			LOGERR "Cannot open general.cfg. Error: " . $syscfg->error(); 
-			$errskipped++;
-			};
-	$syscfg->param('BASE.VERSION', vers_tag("$release", 1));
-	$syscfg->param('UPDATE.LATESTSHA', "$sha") if ($sha);
-	$syscfg->save() or 
-		do {
-			LOGERR "Cannot write to general.cfg. Error: " . $syscfg->error(); 
-			$errskipped++;
-			};
-	$jsonobj = LoxBerry::JSON->new();
-	$jsoncfg = $jsonobj->open(filename => "$lbsconfigdir/general.json");
+	# LoxBerry::System::General also re-creates the legacy general.cfg
+	require LoxBerry::System::General;
+	$jsonobj = LoxBerry::System::General->new();
+	$jsoncfg = $jsonobj->open();
 	if(!defined $jsoncfg) {
 		LOGERR "Cannot open general.json.";
 		$errskipped++;
@@ -726,11 +714,6 @@ sub read_failedscript {
 	$jsoncfg = $jsonobj->open(filename => "$lbsconfigdir/general.json", readonly => 1);
 	if( defined $jsoncfg->{Update}->{Failedscript} ) {
 		$failed_script = $jsoncfg->{Update}->{Failedscript};
-	} else {
-		$syscfg = new Config::Simple("$lbsconfigdir/general.cfg") or LOGERR "Cannot read general.cfg";
-		if (defined $syscfg->param('UPDATE.FAILED_SCRIPT')) {
-			$failed_script = $syscfg->param('UPDATE.FAILED_SCRIPT');
-		}
 	}
 	return $failed_script;
 }
@@ -741,9 +724,6 @@ sub write_failedscript {
 	if( $vers_failed and ref($vers_failed) eq "version") {
 		$vers_failed = $vers_failed->normal();
 	}
-	
-	my $jsonobj;
-	my $syscfg;
 	
 	# LOGINF "Updating update script fail state in general configuration to $vers_failed...";
 	my $failedscript_jsonobj = LoxBerry::JSON->new();
@@ -756,13 +736,7 @@ sub write_failedscript {
 		}
 		$failedscript_jsonobj->write();
 	} else {
-		my $syscfg = new Config::Simple("$lbsconfigdir/general.cfg") or LOGERR "Cannot read general.cfg";
-		if ( $vers_failed ne "" ) {
-			$syscfg->param('UPDATE.FAILED_SCRIPT', $vers_failed);
-		} else {
-			$syscfg->delete('UPDATE.FAILED_SCRIPT');
-		}
-		$syscfg->write();
+		LOGERR "Cannot open general.json.";
 	}
 	
 	return $failed_script;
