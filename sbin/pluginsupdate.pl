@@ -191,7 +191,8 @@ foreach (@plugins) {
 	if ( ($release || $notify) && $endpointrelease ) {
 
 		LOGINF "$pluginname: Requesting release file from $endpointrelease";
-		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw -LfksSo $releasefile $endpointrelease  2>&1`;
+		my $tls = tls_options($endpointrelease);
+		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw $tls -LfsSo $releasefile $endpointrelease  2>&1`;
 		if ($? ne 0) {
 			LOGCRIT "$pluginname: Could not fetch RELEASE file. Error: $resp Continuing with prerelease/other channels if any.";
 		}
@@ -244,7 +245,8 @@ foreach (@plugins) {
 
 		LOGINF "$pluginname: Requesting prerelease from $endpointprerelease";
 
-		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw -LfksSo $releasefile $endpointprerelease  2>&1`;
+		my $tls = tls_options($endpointprerelease);
+		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 --raw $tls -LfsSo $releasefile $endpointprerelease  2>&1`;
 		if ($? ne 0) {
 			LOGCRIT "$pluginname: Could not fetch PRERELEASE file. Error: $resp Continuing with release/other logic if applicable.";
 		}
@@ -394,7 +396,8 @@ foreach (@plugins) {
 
 		# Randomly file naming
         $tempfile = generate(10);
-		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 -LfksSo /tmp/pluginsupdate/$tempfile.zip $installarchive 2>&1`;
+		my $tls = tls_options($installarchive);
+		$resp = `$bins->{CURL} -q --connect-timeout 10 --max-time 60 --retry 5 $tls -LfsSo /tmp/pluginsupdate/$tempfile.zip $installarchive 2>&1`;
 		if ($? ne 0) {
 			LOGCRIT "$pluginname: Could not fetch archive file. Error: $resp. Skipping this plugin...";
 			next;
@@ -428,6 +431,14 @@ foreach (@plugins) {
 
 LOGINF "Exiting.";
 exit;
+
+# Certificates are always verified. A download that starts with https must not
+# be redirected to an unencrypted address either.
+sub tls_options
+{
+	my ($url) = @_;
+	return ($url // '') =~ m{\A\s*https://}i ? '--proto-redir =https' : '';
+}
 
 # Final executions
 END 

@@ -344,7 +344,9 @@ sub install {
 			print "<INFO> Downloading $archiveurl ...\n";
 			# Single-quote the URL to prevent shell injection from & ? ; etc.
 			(my $safe_url = $archiveurl) =~ s/'/'"'"'/g;
-			system("$bins->{CURL} -fsSLk --connect-timeout 10 --max-time 60 --retry 5 -o $lbsdatadir/tmp/uploads/$tempfile.zip '$safe_url'");
+			# Certificates are verified; https is not redirected to http. Errors go to the log.
+			my $tls = $archiveurl =~ m{\A\s*https://}i ? "--proto-redir =https" : "";
+			system("$bins->{CURL} -fsSL $tls --connect-timeout 10 --max-time 60 --retry 5 -o $lbsdatadir/tmp/uploads/$tempfile.zip '$safe_url' 2>&1");
 		} else {
 			# File is already there
 		}

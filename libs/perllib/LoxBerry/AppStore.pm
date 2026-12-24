@@ -37,7 +37,9 @@ sub load_catalog {
         my $safe_ua = "LoxBerry/$lbversion (+https://wiki.loxberry.de)";
         $safe_ua =~ s/'/'"'"'/g;
         my $tmp = "$cache.tmp";
-        my $rc = system("curl -fsSLk -A '$safe_ua' --connect-timeout 5 --max-time 15 -o '$tmp' '$safe'");
+        # Certificates are verified; https is not redirected to http
+        my $tls = $url =~ m{\A\s*https://}i ? "--proto-redir =https" : "";
+        my $rc = system("curl -fsSL $tls -A '$safe_ua' --connect-timeout 5 --max-time 15 -o '$tmp' '$safe'");
         if ($rc == 0 && -s $tmp) {
             my $data = _read_json($tmp);
             if ($data && ref $data->{plugins} eq 'ARRAY') {
