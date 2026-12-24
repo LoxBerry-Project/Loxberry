@@ -170,7 +170,7 @@ elseif ( $ajax == 'doNotForward' ) {
 }
 
 elseif ( $ajax == 'getpids' ) {
-	$gw_pid = trim(`pgrep mqttgateway.pl`);
+	$gw_pid = trim((string)shell_exec('pgrep mqttgateway.pl'));
 	if (!$gw_pid) {
 		// V2: use PID file written by mqtt_gateway.py on startup
 		$v2_pidfile = '/dev/shm/mqtt_gateway.pid';
@@ -189,13 +189,21 @@ elseif ( $ajax == 'getpids' ) {
 
 	if (is_enabled($uselocalbroker)) {
 		// Local Mosquitto
-		$pids['mosquitto']    = trim(`pgrep mosquitto`) ?: null;
+		$pids['mosquitto']    = trim((string)shell_exec('pgrep mosquitto')) ?: null;
 		$pids['mosq_custom']  = false;
 	} else {
 		// Custom broker — TCP reachability check
 		$brokerhost = $generalcfg['Mqtt']['Brokerhost'] ?? 'localhost';
 		$brokerport = (int)($generalcfg['Mqtt']['Brokerport'] ?? 1883);
-		$fp = @fsockopen($brokerhost, $brokerport, $errno, $errstr, 3);
+		// A TLS broker expects a handshake: a bare TCP connect makes it log
+		// "Protocol error" on every check. Only reachability is checked here,
+		// so the certificate is not validated.
+		if (is_enabled($generalcfg['Mqtt']['TlsExternalEnabled'] ?? 'false')) {
+			$ctx = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]]);
+			$fp = @stream_socket_client("tls://$brokerhost:$brokerport", $errno, $errstr, 3, STREAM_CLIENT_CONNECT, $ctx);
+		} else {
+			$fp = @fsockopen($brokerhost, $brokerport, $errno, $errstr, 3);
+		}
 		if ($fp) {
 			fclose($fp);
 			$pids['mosq_reachable'] = true;

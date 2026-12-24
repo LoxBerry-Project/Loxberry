@@ -1,0 +1,19 @@
+#!/bin/sh
+
+# Keep "import loxberry" working for the system python3 (#1661).
+#
+# install_pth.py writes loxberry.pth into a site-packages directory of the
+# running python3, e.g. /usr/local/lib/python3.13/dist-packages. That
+# directory belongs to one Python minor version: after a distro upgrade
+# (Bookworm 3.11 -> Trixie 3.13 -> Forky 3.14) the new python3 no longer
+# sees the file. Until now only update_v4.0.1.0.pl wrote it, once.
+# The script is idempotent and only writes when the file is missing or
+# differs, so it runs on every boot, before the plugin daemons.
+
+PYLIB="$LBHOMEDIR/libs/pythonlib"
+
+if [ -f "$PYLIB/install_pth.py" ] && command -v python3 > /dev/null 2>&1
+then
+	python3 -B "$PYLIB/install_pth.py" --libdir "$PYLIB"
+fi
+exit 0

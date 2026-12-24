@@ -144,7 +144,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	global $mem_sendall_sec;
 	global $mem_sendall;
 	
-	$memfile = "/run/shm/msudp_mem_${msnr}_${udpport}.json";
+	$memfile = "/run/shm/msudp_mem_{$msnr}_{$udpport}.json";
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -249,7 +249,7 @@ function mshttp_call($msnr, $command)
 	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-	curl_close($ch);
+	unset($ch);
 	
 	if($curl_code != 200) {	
    // echo "Errors occured\n";
@@ -314,7 +314,7 @@ function mshttp_call2($msnr, $command, $options = array())
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	$curl_error = curl_error($ch);
-	curl_close($ch);
+	unset($ch);
 
 	$responseinfo['code'] = $curl_code;
 	$responseinfo['status'] = $curl_code . ($curl_error ? " " . $curl_error : "");
@@ -430,7 +430,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	global $mem_sendall_sec;
 	global $mem_sendall;
 	
-	$memfile = "/run/shm/mshttp_mem_${msnr}.json";
+	$memfile = "/run/shm/mshttp_mem_{$msnr}.json";
 	
 	if(file_exists($memfile)) {
 		// echo "Read file\n";
