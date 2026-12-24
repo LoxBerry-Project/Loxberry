@@ -214,6 +214,37 @@ if ( $pthexitcode != 0 ) {
 }
 
 # ---------------------------------------------------------------------------
+# Python packages the Python libraries (libs/pythonlib) need
+#
+# python3-requests was only in packages13.txt. Without it mshttp_call(),
+# get_ftpport() and the CloudDNS lookup return nothing on Debian 11 and 12.
+# python3-paho-mqtt came with update_v4.0.1.0.pl, but was missing in the lists
+# of Debian 11 and 12 as well. Only Python plugins need them, so a failed
+# installation is a warning and does not make the whole update fail.
+# ---------------------------------------------------------------------------
+LOGINF "Checking the Python packages of the LoxBerry Python libraries...";
+{
+	my %pypackages = ( 'requests' => 'python3-requests', 'paho.mqtt.client' => 'python3-paho-mqtt' );
+	# -I: ignore the current directory and packages only root has
+	my $missing = sub { return grep { system("/usr/bin/python3 -I -c 'import $_' >/dev/null 2>&1") != 0 } sort keys %pypackages; };
+	my @modules = $missing->();
+	if ( !@modules ) {
+		LOGOK "All Python packages are installed - nothing to do.";
+	} else {
+		my $olderrors = $errors;
+		apt_update();
+		apt_install( map { $pypackages{$_} } @modules );
+		$errors = $olderrors;
+		if ( @modules = $missing->() ) {
+			my $names = join( ' ', map { $pypackages{$_} } @modules );
+			LOGWARN "Could not install $names - Python plugins may not reach the Miniserver or the MQTT broker. Please install it later: sudo apt-get install $names";
+		} else {
+			LOGOK "The missing Python packages are installed.";
+		}
+	}
+}
+
+# ---------------------------------------------------------------------------
 # Restart MQTT Gateway V2
 #
 # rsync replaced sbin/mqtt_gateway.py, but the running gateway keeps the old
