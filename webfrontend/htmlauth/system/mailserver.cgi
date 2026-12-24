@@ -342,12 +342,20 @@ sub check_params
 	# the @ as a program or file, and a leading - as an option.
 	my $address = qr/\A(?![-+])[^\s\x00-\x1f\x7f"(),:;<>\[\]\\@|\/]+\@[A-Za-z0-9._:\[\]\x80-\xff-]+\z/;
 
-	die($SL{'MAILSERVER.MSG_VAL_INVALID_EMAIL'}."\n") if (($R::email // "") !~ $address);
+	# The recipient field may hold several addresses separated by commas
+	my @recipients = recipients();
+	die($SL{'MAILSERVER.MSG_VAL_INVALID_EMAIL'}."\n") if (($R::email // "") =~ /[\x00-\x1f\x7f]/ or !@recipients or grep { !/$address/ } @recipients);
 	die($SL{'MAILSERVER.MSG_VAL_INVALID_EMAIL'}."\n") if ($R::email_from && $R::email_from !~ $address);
 	die($SL{'MAILSERVER.MSG_VAL_INVALID_SMTP'}."\n") if (($R::smtpserver // "") !~ /\A[^\x00-\x1f\x7f]+\z/);
 	die($SL{'MAILSERVER.MSG_VAL_INVALID_PORT'}."\n") if (($R::smtpport // "") !~ /\A[0-9]{1,5}\z/);
 	die("Control characters are not allowed in SMTP user and password\n") if (grep { defined && /[\x00-\x1f\x7f]/ } $R::smtpuser, $R::smtppass);
 
+}
+
+# The addresses of the recipient field
+sub recipients
+{
+	return grep { $_ ne "" } map { s/\A +| +\z//gr } split(/,/, $R::email // "");
 }
 
 sub createtmpconfig
@@ -456,7 +464,8 @@ sub sendtestmail
 
 	my $subject = $SL{'MAILSERVER.TESTMAIL_SUBJECT'};
 	$subject= "=?utf-8?b?".MIME::Base64::encode($subject, "")."?=";
-	my $sender = $R::email_from || $R::email;
+	my @recipients = recipients();
+	my $sender = $R::email_from || $recipients[0];
 	my $headerfrom = "From: =?utf-8?b?". MIME::Base64::encode($friendlyname, "") . "?= <" . $sender . ">";
 	my $contenttype = 'Content-Type: text/plain; charset="UTF-8"';
 	my $message = $SL{'MAILSERVER.TESTMAIL_CONTENT'};
@@ -465,7 +474,7 @@ sub sendtestmail
 	require IPC::Open3;
 	local $SIG{PIPE} = 'IGNORE';
 	my $result = eval {
-		my $pid = IPC::Open3::open3(my $in, my $out, undef, $mailbin, '-a', $headerfrom, '-a', $contenttype, '-s', $subject, '-v', $R::email);
+		my $pid = IPC::Open3::open3(my $in, my $out, undef, $mailbin, '-a', $headerfrom, '-a', $contenttype, '-s', $subject, '-v', @recipients);
 		print $in "$message\n";
 		close($in);
 		my $output = do { local $/; <$out> };
