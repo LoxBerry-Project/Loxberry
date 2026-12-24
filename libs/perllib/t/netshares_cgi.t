@@ -44,7 +44,7 @@ my $storage = "$home/system/storage";
 for my $server ('192.168.1.5', 'my-nas.fritz.box', 'NAS_1', 'fe80::1', '::1', 'müller-nas', 'fe80::1%eth0') {
 	get('netshares.cgi', saveformdata => 1, type => 'smb', serverip => $server eq 'NAS_1' ? " $server " : $server, username => 'u', password => 'p');
 	is(readlink("$storage/smb/$server"), "/media/smb/$server", "server $server is added");
-	like(get('netshares.cgi', a => 'del', server => "$server|smb"), qr/a=del&s=\Q$server\E&t=smb&q=y/, 'question before removing');
+	like(get('netshares.cgi', a => 'del', server => "$server|smb"), qr/a=del&s=\Q@{[ $server =~ s{%}{%25}r ]}\E&t=smb&q=y/, 'question before removing');
 	ok(-l "$storage/smb/$server", 'the question does not remove anything');
 	get('netshares.cgi', a => 'del', q => 'y', s => $server, t => 'smb');
 	ok(!-l "$storage/smb/$server", "server $server is removed");
@@ -67,6 +67,26 @@ for my $bad ("x; touch $canary", "\$(touch $canary)", '../x', '..', '-f', 'a b',
 	}
 }
 unlike(get('netshares.cgi', a => 'del', server => '<b class="x">|smb'), qr/<b class="x">/, 'server name is not shown as HTML');
+
+# Entries saved by an older version keep working: shown as text, saved again
+# and removed, without a shell
+for my $old ('my nas', "o'nas", "x;touch canary2", '$(id)', '\\\\nas', 'a|b', '<b>', '-x') {
+	next if $old =~ m{/};
+	symlink("/media/smb/$old", "$storage/smb/$old") or die "$old: $!";
+	my $page = get('netshares.cgi', a => 'del', server => "$old|smb");
+	like($page, qr/q=y/, "old entry '$old': question before removing");
+	my ($url) = $page =~ /a=del&s=([^&]*)&t=smb&q=y/;
+	$url =~ s/%([0-9A-F]{2})/chr(hex($1))/ge;
+	is($url, $old, "old entry '$old': link carries the name");
+	get('netshares.cgi', saveformdata => 1, type => 'smb', serverip => $old, username => 'u', password => 'p2');
+	like(slurp($sudolog), qr/autofs/, "old entry '$old' can be saved again");
+	ok(!-e "canary2", "old entry '$old': nothing is executed");
+	get('netshares.cgi', a => 'del', q => 'y', s => $old, t => 'smb');
+	ok(!-l "$storage/smb/$old", "old entry '$old' is removed");
+}
+symlink("/media/smb/<b>", "$storage/smb/<b class=\"x\">") or die $!;
+unlike(get('netshares.cgi', a => 'del', server => '<b class="x">|smb'), qr/<b class="x">/, 'old entry is not shown as HTML');
+unlink("$storage/smb/<b class=\"x\">");
 
 spew("$storage/keep", '');
 get('netshares.cgi', a => 'del', q => 'y', s => '../keep', t => 'smb');
