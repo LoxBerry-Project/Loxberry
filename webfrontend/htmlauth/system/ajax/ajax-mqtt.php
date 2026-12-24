@@ -170,7 +170,7 @@ elseif ( $ajax == 'doNotForward' ) {
 }
 
 elseif ( $ajax == 'getpids' ) {
-	$gw_pid = trim(`pgrep mqttgateway.pl`);
+	$gw_pid = trim((string)shell_exec('pgrep mqttgateway.pl'));
 	if (!$gw_pid) {
 		// V2: use PID file written by mqtt_gateway.py on startup
 		$v2_pidfile = '/dev/shm/mqtt_gateway.pid';
@@ -189,7 +189,7 @@ elseif ( $ajax == 'getpids' ) {
 
 	if (is_enabled($uselocalbroker)) {
 		// Local Mosquitto
-		$pids['mosquitto']    = trim(`pgrep mosquitto`) ?: null;
+		$pids['mosquitto']    = trim((string)shell_exec('pgrep mosquitto')) ?: null;
 		$pids['mosq_custom']  = false;
 	} else {
 		// Custom broker — TCP reachability check

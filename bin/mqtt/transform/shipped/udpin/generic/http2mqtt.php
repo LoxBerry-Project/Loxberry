@@ -89,7 +89,7 @@
 	
 	$result=curl_exec ($ch);
 	$status_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);   //get status code
-	curl_close ($ch);
+	unset($ch);
 	
 	$jsonstr = isJson($result);
 	$result = !empty($jsonstr) ? $jsonstr : substr( $result, $start, $length );

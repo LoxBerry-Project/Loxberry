@@ -826,10 +826,18 @@ public static function plugindb_changed_time()
 		} while(0);
 
 		$checkurl = "http://".$clouddnsaddress."/?getip&snr=".$miniservers[$msnr]['CloudURL']."&json=true";
-		$response = @file_get_contents($checkurl);
-		$http_status_line = $http_response_header[0];
+		// The status line comes from the stream, because $http_response_header is deprecated in PHP 8.6
+		// and its replacement http_get_last_response_headers() does not exist before PHP 8.4
+		$response = false;
+		$http_status_line = "";
+		$stream = @fopen($checkurl, "r", false, stream_context_create(array("http" => array("ignore_errors" => true))));
+		if ($stream) {
+			$http_status_line = stream_get_meta_data($stream)["wrapper_data"][0] ?? "";
+			$response = stream_get_contents($stream);
+			fclose($stream);
+		}
 		preg_match('{HTTP\/\S*\s(\d{3})}', $http_status_line, $match);
-		$http_status = $match[1];
+		$http_status = $match[1] ?? "";
 		if ($http_status !== "200") {
 			$miniservers[$msnr]['IPAddress'] = "0.0.0.0";
 			$miniservers[$msnr]['Port'] = "0";
