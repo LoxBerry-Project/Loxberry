@@ -46,26 +46,24 @@ class LoxoneTemplateBuilder
 		$crlf = "\r\n";
 		$encflags = ENT_XML1|ENT_QUOTES;
 		
-		$id = 0;
+		$id = 1;
 		$o = '<?xml version="1.0" encoding="utf-8"?>'.$crlf;
 		
-		$class = get_class($this);
-		
-		if ($class == "VirtualInHttp") {
+		if ($this instanceof VirtualInHttp) {
 			$o .= '<VirtualInHttp ';
 			$o .= 'Title="'.@htmlspecialchars($this->Title, $encflags).'" ';
 			$o .= 'Comment="'.@htmlspecialchars($this->Comment, $encflags).'" ';
 			$o .= 'Address="'.@htmlspecialchars($this->Address, $encflags).'" ';
 			$o .= 'PollingTime="'.$this->PollingTime.'"';
 			$o .= '>'.$crlf;
-		} elseif ($class = "VirtualInUdp") {
+		} elseif ($this instanceof VirtualInUdp) {
 			$o .= '<VirtualInUdp ';
 			$o .= 'Title="'.@htmlspecialchars($this->Title, $encflags).'" ';
 			$o .= 'Comment="'.@htmlspecialchars($this->Comment, $encflags).'" ';
 			$o .= 'Address="'.@htmlspecialchars($this->Address, $encflags).'" ';
 			$o .= 'Port="'.@htmlspecialchars($this->Port, $encflags).'" ';
 			$o .= '>'.$crlf;
-		} elseif ($class = "VirtualOut") {
+		} elseif ($this instanceof VirtualOut) {
 			$o .= '<VirtualOut ';
 			$o .= 'Title="'.@htmlspecialchars($this->Title, $encflags).'" ';
 			$o .= 'Comment="'.@htmlspecialchars($this->Comment, $encflags).'" ';
@@ -77,15 +75,19 @@ class LoxoneTemplateBuilder
 		}
 		
 		foreach( $this->IOcmd as $Cmd ) {
-			$o .= $Cmd->getXmlOutput($id);
-			$id++;
+			// A deleted command returns nothing and does not use up an ID
+			$cmdxml = $Cmd->getXmlOutput($id);
+			if (!empty($cmdxml)) {
+				$o .= $cmdxml;
+				$id++;
+			}
 		}
 		
-		if ($class == "VirtualInHttp") {
+		if ($this instanceof VirtualInHttp) {
 			$o .= '</VirtualInHttp>'.$crlf;
-		} elseif ($class = "VirtualInUdp") {
+		} elseif ($this instanceof VirtualInUdp) {
 			$o .= '</VirtualInUdp>'.$crlf;
-		} elseif ($class = "VirtualOut") {
+		} elseif ($this instanceof VirtualOut) {
 			$o .= '</VirtualOut>'.$crlf;
 		}
 		
@@ -103,7 +105,7 @@ class IOCmd
 		// Default values of command
 		$this->_deleted = false;
 		$this->Signed = "true";
-		$this->Analog = "true";
+		$this->Analog = $this->_type == "VirtualOut" ? "false" : "true"; // outputs are digital by default, as in Perl
 		$this->SourceValLow = "0";
 		$this->DestValLow = "0";
 		$this->SourceValHigh = "100";
@@ -174,7 +176,7 @@ class IOCmd
 			$o .= '/>'.$crlf;	
 		}
 		
-		elseif ($this->_type == "VirtualOutCmd") {
+		elseif ($this->_type == "VirtualOut") {
 			$o .= "\t".'<VirtualOutCmd ';
 			
 			if(isset($xmlSetID)) {
