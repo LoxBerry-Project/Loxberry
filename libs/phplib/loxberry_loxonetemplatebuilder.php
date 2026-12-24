@@ -1,5 +1,7 @@
 <?php
 
+// The parameters become properties. PHP before 8.0 reads the attribute as a comment
+#[AllowDynamicProperties]
 class LoxoneTemplateBuilder 
 { 
 	public $VERSION = "3.0.0.1";
@@ -95,6 +97,7 @@ class LoxoneTemplateBuilder
 	}
 }
 		
+#[AllowDynamicProperties]
 class IOCmd 
 {
 	function __construct( array $params ) {
@@ -131,7 +134,7 @@ class IOCmd
 		$this->_deleted = true;
 	}
 	
-	function getXmlOutput(int $xmlSetID = null) {
+	function getXmlOutput(?int $xmlSetID = null) {
 		
 		if($this->_deleted) {
 			return;

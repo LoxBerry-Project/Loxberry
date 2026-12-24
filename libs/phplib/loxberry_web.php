@@ -484,7 +484,7 @@ EOT;
 			$dataicon = "action";
 		}
 	
-		return "<a data-role=\"button\" href=\"/admin/system/tools/logfile.cgi?logfile=${p['LOGFILE']}&package=${p['PACKAGE']}&name=${p['NAME']}&header=html&format=template\" target=\"_blank\" data-inline=\"true\" data-mini=\"${datamini}\" data-icon=\"${dataicon}\">${p['LABEL']}</a>\n";
+		return "<a data-role=\"button\" href=\"/admin/system/tools/logfile.cgi?logfile={$p['LOGFILE']}&package={$p['PACKAGE']}&name={$p['NAME']}&header=html&format=template\" target=\"_blank\" data-inline=\"true\" data-mini=\"{$datamini}\" data-icon=\"{$dataicon}\">{$p['LABEL']}</a>\n";
 			
 	}
 
@@ -496,7 +496,7 @@ EOT;
 		$p['PACKAGE'] = $lbpplugindir;
 	}
 	
-	return "/admin/system/logmanager.cgi?package=${p['PACKAGE']}&name=${p['NAME']}";
+	return "/admin/system/logmanager.cgi?package={$p['PACKAGE']}&name={$p['NAME']}";
 
 }
 
@@ -524,7 +524,7 @@ EOT;
 			$dataicon = "action";
 		}
 	
-		return "<a data-role=\"button\" href=\"/admin/system/logmanager.cgi?package=${p['PACKAGE']}&name=${p['NAME']}\" target=\"_blank\" data-inline=\"true\" data-mini=\"${datamini}\" data-icon=\"${dataicon}\">${p['LABEL']}</a>\n";
+		return "<a data-role=\"button\" href=\"/admin/system/logmanager.cgi?package={$p['PACKAGE']}&name={$p['NAME']}\" target=\"_blank\" data-inline=\"true\" data-mini=\"{$datamini}\" data-icon=\"{$dataicon}\">{$p['LABEL']}</a>\n";
 			
 	}
 	
