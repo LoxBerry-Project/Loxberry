@@ -117,6 +117,7 @@ class LBSystem
 	public static $LBSYSTEMVERSION = "4.0.0.14";
 	public static $lang=NULL;
 	private static $SL=NULL;
+	private static $generaljson=NULL;
 		
 	///////////////////////////////////////////////////////////////////
 	// Get the selected country from general.json
@@ -714,34 +715,42 @@ public static function plugindb_changed_time()
 		global $webserverport;
 		global $clouddnsaddress;
 		
-		if(isset($cfgwasread)) { return; }
+		if(isset($cfgwasread) && isset(self::$generaljson)) { return; }
 	
 		# print ("READ miniservers FROM DISK\n");
 		
-		$cfg = json_decode( file_get_contents( LBHOMEDIR . "/config/system/general.json"), FALSE);
-		if ( $cfg == NULL ) {
+		$generaljson = json_decode( file_get_contents( LBHOMEDIR . "/config/system/general.json"), FALSE);
+		if ( $generaljson == NULL ) {
 			error_log( "loxberry_system.php: Cannot read general.json: " . json_last_error_msg () . " (" . json_last_error() . ")");
 			throw new Exception("Cannot read general.json: " . json_last_error_msg () . " (" . json_last_error() . ")");
 			exit(1);
 		}
 		$cfgwasread = 1;
 		
+		# Plugins also use the name $cfg for their own configuration. Therefore the
+		# libraries only use the private copy (see generaljson()). The global $cfg is
+		# still set for plugins reading it, but never replaces a plugin's own $cfg.
+		if ( !isset($cfg) || $cfg === self::$generaljson ) {
+			$cfg = $generaljson;
+		}
+		self::$generaljson = $generaljson;
+		
 		# Get CloudDNS and Timezones, System language
-		$clouddnsaddress = $cfg->Base->Clouddnsuri or error_log("LoxBerry System Warning: Base.Clouddnsuri not defined.");
-		$lbtimezone	= $cfg->Timeserver->Timezone or error_log("LoxBerry System Warning: Timeserver.Timezone not defined.");
-		$lbversion = $cfg->Base->Version or error_log("LoxBerry System Warning: Base.Version not defined.");
-		$lbfriendlyname = isset($cfg->Network->Friendlyname) ? $cfg->Network->Friendlyname : NULL;
-		$webserverport = isset($cfg->Webserver->Port) ? $cfg->Webserver->Port : NULL;
-		$lblang = isset($cfg->Base->Lang) ? $cfg->Base->Lang : NULL;
-		$lbcountry = isset($cfg->Base->Country) && $cfg->Base->Country != 'undef' ? $cfg->Base->Country : NULL;
+		$clouddnsaddress = $generaljson->Base->Clouddnsuri or error_log("LoxBerry System Warning: Base.Clouddnsuri not defined.");
+		$lbtimezone	= $generaljson->Timeserver->Timezone or error_log("LoxBerry System Warning: Timeserver.Timezone not defined.");
+		$lbversion = $generaljson->Base->Version or error_log("LoxBerry System Warning: Base.Version not defined.");
+		$lbfriendlyname = isset($generaljson->Network->Friendlyname) ? $generaljson->Network->Friendlyname : NULL;
+		$webserverport = isset($generaljson->Webserver->Port) ? $generaljson->Webserver->Port : NULL;
+		$lblang = isset($generaljson->Base->Lang) ? $generaljson->Base->Lang : NULL;
+		$lbcountry = isset($generaljson->Base->Country) && $generaljson->Base->Country != 'undef' ? $generaljson->Base->Country : NULL;
 		
 		# If no miniservers are defined, return NULL
-		$miniservercount = count( get_object_vars($cfg->Miniserver) );
+		$miniservercount = count( get_object_vars($generaljson->Miniserver) );
 		if (!$miniservercount || $miniservercount < 1) {
 			return;
 		}
 		
-		foreach ( $cfg->Miniserver as $msnr => $ms ) {
+		foreach ( $generaljson->Miniserver as $msnr => $ms ) {
 			// error_log("$msnr is $ms->Name");
 			@$miniservers[$msnr]['Name'] = $ms->Name;
 			@$miniservers[$msnr]['IPAddress'] = $ms->Ipaddress;
@@ -765,6 +774,16 @@ public static function plugindb_changed_time()
 			@$miniservers[$msnr]['Longitude'] = isset($ms->Longitude) ? $ms->Longitude : '';
 
 		}
+	}
+
+	#########################################################################
+	# INTERNAL function generaljson
+	# Returns the content of general.json, independent of the global $cfg
+	#########################################################################
+	public static function generaljson()
+	{
+		LBSystem::read_generaljson();
+		return self::$generaljson;
 	}
 
 	####################################################
@@ -1018,11 +1037,9 @@ public static function plugindb_changed_time()
 	####################################################
 	public static function systemloglevel()
 	{
-		global $cfg;
-
-		LBSystem::read_generaljson();
-		if (isset($cfg->Base->Systemloglevel) && $cfg->Base->Systemloglevel !== '') {
-			return $cfg->Base->Systemloglevel;
+		$generaljson = LBSystem::generaljson();
+		if (isset($generaljson->Base->Systemloglevel) && $generaljson->Base->Systemloglevel !== '') {
+			return $generaljson->Base->Systemloglevel;
 		}
 		return 6;
 	}
