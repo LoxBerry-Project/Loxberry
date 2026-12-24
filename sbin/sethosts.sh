@@ -17,12 +17,17 @@ case "${reason:-}" in
 	ROUTERADVERT|*6) IF="" ;;
 esac
 
-if [ -n "$IF" ] && [ "$IF" != "lo" ]; then
+if [ -n "$IF" ] && [ "$IF" != "lo" ] && [ -n "$HN" ] && [ "$HN" != "localhost" ]; then
 	IP=$(ip -4 -o addr show dev "$IF" 2>/dev/null | \
 		awk '{split($4,a,"/"); print a[1]; exit}')
 
 	if [ -n "$IP" ]; then
-		sed -i "/$HN/d" /etc/hosts
+		# Only remove entries for exactly our name, "loxberry" must not remove
+		# "loxberry-test". The loopback lines only lose the name.
+		HNRE=$(printf '%s' "$HN" | sed 's/\./\\./g')
+		sed -i -E \
+			-e "/^[[:space:]]*(127\.0\.0\.1|::1)[[:space:]]/{s/^([^#]*)[[:space:]]+$HNRE([[:space:]#]|\$)/\1\2/I;b}" \
+			-e "/^[^#]*[[:space:]]$HNRE([[:space:]#]|\$)/Id" /etc/hosts
 		printf '%s\t%s\n' "$IP" "$HN" >> /etc/hosts
 
 		if pgrep -x dnsmasq >/dev/null 2>&1; then
