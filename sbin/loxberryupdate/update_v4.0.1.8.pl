@@ -200,6 +200,17 @@ if ( $gwversion ne '2' ) {
 	}
 }
 
+# ---------------------------------------------------------------------------
+# Restart MQTT Finder
+#
+# rsync replaced sbin/mqttfinder.pl, but the running finder keeps the old code
+# until it is restarted (#1575, #1685). It is only stopped here: the finder
+# watchdog (cron.01min) starts it again as user loxberry. If the finder is
+# disabled, there is nothing to stop.
+# ---------------------------------------------------------------------------
+LOGINF "Stopping the MQTT Finder, the finder watchdog starts it with the updated code...";
+execute( command => "pkill -f '$lbhomedir/sbin/[m]qttfinder.pl'", log => $log, ignoreerrors => 1 );
+
 LOGOK "Update script $0 finished." if ($errors == 0);
 LOGERR "Update script $0 finished with errors." if ($errors != 0);
 
