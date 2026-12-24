@@ -266,7 +266,9 @@ sub open
 	# loxberry, so that log_maint.pl (runs as loxberry) can gzip and truncate it
 	# (#1612). The chown has to follow the open - before, it ran on the still
 	# empty filehandle and never had any effect.
-	if ( $< == 0 && $self->{'_FH'} ) {
+	# Not in a sticky directory like /tmp: there, root cannot open a file of
+	# somebody else for writing any more (fs.protected_regular).
+	if ( $< == 0 && $self->{'_FH'} && !-k ($self->{filename} =~ m{\A(.*)/} ? $1 : '.') ) {
 		eval {
 			if(!$self->{loxberry_uid}) {
 				my (undef,undef,$uid,$gid) = getpwnam('loxberry');
