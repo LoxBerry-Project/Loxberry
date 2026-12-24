@@ -40,10 +40,12 @@ Install it for the system python3 (as root):
 sudo python3 /opt/loxberry/libs/pythonlib/install_pth.py
 ```
 
-On LoxBerry this is done automatically by the versioned core-update script
-`sbin/loxberryupdate/update_v4.0.1.0.pl`, because a `.pth` file lives outside
-the rsync-synced tree and must be (re)written for each python version — a distro
-upgrade (Bullseye → Bookworm → Trixie) ships a new python that needs it again.
+On LoxBerry this is done automatically: once by the core-update script
+`sbin/loxberryupdate/update_v4.0.1.0.pl`, and on every boot by
+`system/daemons/system/01-pythonpth`. A `.pth` file lives outside the
+rsync-synced tree and must be (re)written for each python version — a distro
+upgrade (Bookworm → Trixie → Forky) ships a new python that needs it again.
+`install_pth.py` only writes when the file is missing or differs.
 
 ### Plugins running in their own venv
 

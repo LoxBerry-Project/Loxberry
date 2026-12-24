@@ -174,6 +174,23 @@ if ( -e "/etc/default/watchdog" ) {
 }
 
 # ---------------------------------------------------------------------------
+# Rewrite loxberry.pth on every boot (#1661)
+#
+# The file belongs to one Python minor version: after a distro upgrade
+# "from loxberry import system" fails. system/daemons/system/ is excluded from
+# rsync, so the boot script is copied explicitly. It also runs once now, for
+# boxes that were upgraded already.
+# ---------------------------------------------------------------------------
+LOGINF "Installing the 01-pythonpth daemon script...";
+copy_to_loxberry('/system/daemons/system/01-pythonpth');
+execute( command => "chmod +x $lbhomedir/system/daemons/system/01-pythonpth", log => $log );
+execute( command => "dos2unix $lbhomedir/system/daemons/system/01-pythonpth", log => $log, ignoreerrors => 1 );
+my ($pthexitcode) = execute( command => "LBHOMEDIR=$lbhomedir $lbhomedir/system/daemons/system/01-pythonpth", log => $log, ignoreerrors => 1 );
+if ( $pthexitcode != 0 ) {
+	LOGWARN "Could not write loxberry.pth now (exit code $pthexitcode) - the next reboot tries again.";
+}
+
+# ---------------------------------------------------------------------------
 # Restart MQTT Gateway V2
 #
 # rsync replaced sbin/mqtt_gateway.py, but the running gateway keeps the old
