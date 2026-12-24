@@ -69,12 +69,23 @@ check_add()
     systemctl start usb-mount@${DEVBASE}.service
 }
 
+# Is a drive mounted here that is still connected?
+in_use()
+{
+    [[ -b $(findmnt -n -r -o SOURCE --mountpoint "$1" | tail -n 1) ]]
+}
+
 do_mount()
 {
+    # At boot several drives are mounted at the same time. One after the other,
+    # so that two drives with the same label do not get the same mount point.
+    exec 9> /run/usb-mount.lock
+    flock -w 30 9
+
     # Figure out a mount point to use
     LABEL=$(echo ${LABEL} | sed -e 's/[^A-Za-z0-9._-]/_/g')
 
-    if grep -q " \"/media/usb/${LABEL}\" " /etc/mtab; then
+    if [[ -n ${LABEL} ]] && in_use "/media/usb/${LABEL}"; then
         # Already in use, make a unique one
         LABEL+="-${PARTUUID}"
     fi
@@ -83,6 +94,11 @@ do_mount()
     # Use the PARTUUID in case the drive doesn't have label
     if [ -z "${DEV_LABEL}" ]; then
         DEV_LABEL="${PARTUUID}"
+    fi
+
+    # Cloned drives have the same label and the same PARTUUID
+    if in_use "/media/usb/${DEV_LABEL}"; then
+        DEV_LABEL+="-${DEVBASE}"
     fi
 
     MOUNT_POINT="/media/usb/${DEV_LABEL}"
@@ -109,7 +125,8 @@ do_mount()
         OPTS+=",gid=1001,uid=1001,umask=000,shortname=mixed,iocharset=utf8,flush"
     fi
 
-    if ! mount -o ${OPTS} ${DEVICE} ${MOUNT_POINT}; then
+    # 9>&-: ntfs-3g keeps running and would hold the lock
+    if ! mount -o ${OPTS} ${DEVICE} ${MOUNT_POINT} 9>&-; then
         ${log} "Error mounting ${DEVICE} (status = $?)"
         rmdir "${MOUNT_POINT}"
         exit 1
