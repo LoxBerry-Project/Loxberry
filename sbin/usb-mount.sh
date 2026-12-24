@@ -36,12 +36,14 @@ DEVICE="/dev/${DEVBASE}"
 eval $(blkid -o export ${DEVICE})
 
 # See if this drive is already mounted, and if so where
+# Compare the IDs with the device column only: the mount point of another drive
+# can contain the same PARTUUID
 MOUNT_POINT=$(mount | grep ${DEVICE} | awk '{ print $3 }')
 if [[ ! -n ${MOUNT_POINT} ]]; then
-        MOUNT_POINT=$(mount | grep ${PARTUUID} | awk '{ print $3 }')
+        MOUNT_POINT=$(mount | awk -v id="${PARTUUID}" 'id != "" && index($1, id) { print $3 }')
 fi
 if [[ ! -n ${MOUNT_POINT} ]]; then
-        MOUNT_POINT=$(mount | grep ${UUID} | awk '{ print $3 }')
+        MOUNT_POINT=$(mount | awk -v id="${UUID}" 'id != "" && index($1, id) { print $3 }')
 fi
 
 # See if device is mentioned in /etc/fstab
