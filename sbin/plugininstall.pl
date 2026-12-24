@@ -117,7 +117,6 @@ my $chmodbin		= $bins->{CHMOD};
 my $chownbin		= $bins->{CHOWN};
 my $unzipbin		= $bins->{UNZIP};
 my $findbin		= $bins->{FIND};
-my $grepbin		= $bins->{GREP};
 my $dpkgbin		= $bins->{DPKG};
 my $dos2unix		= $bins->{DOS2UNIX};
 my $wgetbin		= $bins->{WGET};

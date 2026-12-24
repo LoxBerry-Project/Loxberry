@@ -76,6 +76,21 @@ case "$1" in
 esac
  */
 EOF
+
+	# a command substitution after rm is executed; "*start*)" is a case branch
+	put( 'preupgrade', <<'EOF' ),
+#!/bin/sh
+rm -f a $(update-rc.d b defaults)
+rm -f "`insserv b`"
+rm -f "$LBPDATA/x" /etc/init.d/myplugin
+case "$1" in
+	*start*) /etc/init.d/myplugin start ;;
+	*.old|*.bak) insserv myplugin ;;
+esac
+ * see /etc/init.d/foo (old)
+ ** /etc/init.d/foo
+ */ /etc/init.d/foo
+EOF
 );
 
 my @hits = LoxBerry::System::PluginChecks::sysv_usage( \@files, "$dir/" );
@@ -89,6 +104,10 @@ is_deeply(
 		'postroot.sh:3 /etc/init.d',
 		'postroot.sh:4 /etc/init.d',
 		'postroot.sh:5 update-rc.d',
+		'preupgrade:2 update-rc.d',
+		'preupgrade:3 insserv',
+		'preupgrade:6 /etc/init.d',
+		'preupgrade:7 insserv',
 		'uninstall/cleanup.sh:6 /etc/init.d',
 		'uninstall/cleanup.sh:7 update-rc.d',
 		'uninstall/cleanup.sh:8 insserv',
@@ -99,7 +118,7 @@ is_deeply(
 );
 
 is( $hits[3]{text}, 'cp $LBPCONFIG/myplugin/init /etc/init.d/myplugin', 'reports the trimmed line' );
-is( $hits[6]{text}, 'rm -f /etc/init.d/myplugin && cp new /etc/init.d/myplugin', 'a line that removes and installs is reported in full' );
+is( $hits[10]{text}, 'rm -f /etc/init.d/myplugin && cp new /etc/init.d/myplugin', 'a line that removes and installs is reported in full' );
 
 my $long = put( 'long.sh', ( 'x' x 200 ) . " /etc/init.d/foo\n" );
 my ($hit) = LoxBerry::System::PluginChecks::sysv_usage( [$long], $dir );

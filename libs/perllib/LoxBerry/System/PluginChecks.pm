@@ -20,9 +20,10 @@ our @SYSV_PATTERNS = (
 );
 
 # Commands that only remove a SysV script are clean-up, not usage
-# (the same goes for disabling its autostart).
+# (the same goes for disabling its autostart). The arguments of rm end at a
+# command substitution, because that command is executed.
 our @SYSV_REMOVALS = (
-	qr{(?<![\w-])rm(?:\s+[^\s;&|<>]+)+},
+	qr{(?<![\w-])rm(?:\s+(?:[^\s;&|<>`\$]|\$(?!\())+)+},
 	qr{\bupdate-rc\.d\b[^;&|]*?\s+(?:remove|disable)(?![\w-])},
 	qr{\binsserv\b(?:\s+-[\w-]+)*?\s+(?:-[a-z]*r[a-z]*|--remove)(?![\w-])[^;&|]*},
 );
@@ -35,7 +36,7 @@ our $SYSV_DOCFILES = qr{\.(?:md|markdown|rst|txt|html?|log)$|(?:^|/)(?:README|CH
 # is removed from the reported names.
 # Returns a list of hashes { file, line, what, text }, sorted by file and line.
 # Documentation files, comment lines (#, //, ;, *) and removal commands are
-# skipped. A leading "*)" or "*|" is a shell case branch, not a comment.
+# skipped. A leading "*)", "*|" or "*start*)" is a shell case branch, not a comment.
 sub sysv_usage
 {
 	my ( $files, $basedir ) = @_;
@@ -49,7 +50,7 @@ sub sysv_usage
 			$name = substr( $file, length($base) + 1 ) if ( index( $file, "$base/" ) == 0 );
 		}
 		while ( my $line = <$fh> ) {
-			next if ( $line =~ m{^\s*(?:#|//|;|\*(?![)|]))} );
+			next if ( $line =~ m{^\s*(?:#|//|;|\*(?![)|]|[^\s*/()][^\s()]*\)))} );
 			my $code = $line;
 			$code =~ s/$_//g foreach (@SYSV_REMOVALS);
 			foreach my $pattern (@SYSV_PATTERNS) {
