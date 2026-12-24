@@ -168,8 +168,14 @@ sub check_current_passwd
 	# Perl's crypt function has a problem with special chars, e. g. password '' does not work
 	#if ( crypt($pass, $passwd) ne $passwd ) {
 	# Fallback to python's crypt implementation...
-	#my $output = qx(python3 -c 'import crypt; print(crypt.crypt("$pass", "$passwd"));');
-	my $output = qx(python3 -c 'import crypt_r as crypt; print(crypt.crypt("$pass", "$passwd"))');
+	# Python 3.13 (Debian 13) has no crypt module anymore, the package python3-crypt-r
+	# replaces it. Debian 11 and 12 only have crypt.
+	my $output = qx(python3 -W ignore -c '
+try:
+    import crypt_r as crypt
+except ImportError:
+    import crypt
+print(crypt.crypt("$pass", "$passwd"))');
 	chomp($output);
 	if ( $output ne $passwd ) {
 		print "Wrong password\n";
@@ -196,17 +202,19 @@ sub change_current_passwd
 	return (1) if ($output > 0);
 	
 	# Set new system password
-	$output = qx(echo '$user:$newpass' | /usr/sbin/chpasswd -c SHA512);
-	if ($@) {
+	$output = qx(echo '$user:$newpass' | /usr/sbin/chpasswd -c SHA512 2>&1);
+	if ($? != 0) {
 		chomp($output);
 		print "Cannot set new system password: $output\n";
 		return (1);
 	}
 
-	# Set new samba password 
-	$output = qx( (echo '$newpass'; echo '$newpass') | smbpasswd -a -s $user );
-	if ($@) {
+	# Set new samba password (Samba may have been removed)
+	return (0) if (!-x '/usr/bin/smbpasswd');
+	$output = qx( (echo '$newpass'; echo '$newpass') | smbpasswd -a -s $user 2>&1 );
+	if ($? != 0) {
 		# Something went wrong, try to reset old system password
+		chomp($output);
 		print "Cannot set new system password (smb password failed): $output\n";
 		$output = qx(echo '$user:$oldpass' | /usr/sbin/chpasswd -c SHA512);
 		return (1);
@@ -228,8 +236,9 @@ sub change_webui_passwd
 {
 	my ($user, $newpass) = @_;
 
-	my $output = qx (/usr/bin/htpasswd -c -b $lbhomedir/config/system/htusers.dat '$user' '$newpass' > /dev/null 2>&1);
-	if ($@) {
+	my $output = qx (/usr/bin/htpasswd -c -b $lbhomedir/config/system/htusers.dat '$user' '$newpass' 2>&1);
+	if ($? != 0) {
+		chomp($output);
 		print "Setting Webpassword failed: $output\n";
 		return (1);
 	}
