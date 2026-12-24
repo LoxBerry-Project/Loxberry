@@ -115,6 +115,30 @@ LOGINF "Checking the backup schedule for the old 'every n weeks' crontab line...
 }
 
 # ---------------------------------------------------------------------------
+# Network shares: autofs map into /etc
+#
+# /etc/auto.smb and the entry in /etc/auto.master.d were links into the
+# LoxBerry folder. Both are replaced by files in /etc, taken from this release.
+# ---------------------------------------------------------------------------
+LOGINF "Installing the autofs map of the network shares into /etc...";
+{
+	my $release = "$updatedir/system/autofs/auto.smb";
+	my $old = "$lbhomedir/system/autofs/auto.smb";
+	if ( -e $old and system( "cmp", "-s", $old, $release ) != 0 ) {
+		LOGINF "$old differs from the release. It is not used any more - changes made by hand in it have no effect now.";
+	}
+	my ($acode) = execute( command => "$lbhomedir/sbin/installautofs.sh $release 2>&1", log => $log );
+	if ( $acode != 0 ) {
+		LOGERR "Could not install the autofs map (exit code $acode).";
+		$errors++;
+	} else {
+		# Shares in use stay mounted
+		execute( command => "systemctl try-restart autofs.service", log => $log, ignoreerrors => 1 );
+		LOGOK "autofs map installed.";
+	}
+}
+
+# ---------------------------------------------------------------------------
 # Keep the /dev/shm files of user loxberry (#1608)
 #
 # loxberry is a normal user for logind (uid >= 1000). With RemoveIPC=yes
