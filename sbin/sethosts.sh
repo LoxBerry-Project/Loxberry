@@ -21,6 +21,14 @@ if [ -n "$IF" ] && [ "$IF" != "lo" ] && [ -n "$HN" ] && [ "$HN" != "localhost" ]
 	IP=$(ip -4 -o addr show dev "$IF" 2>/dev/null | \
 		awk '{split($4,a,"/"); print a[1]; exit}')
 
+	# A renewed lease with the same address changes nothing. Restarting dnsmasq
+	# for it would interrupt name resolution on every renewal.
+	case "${reason:-}" in
+		RENEW|REBIND)
+			if grep -qxF "$(printf '%s\t%s' "$IP" "$HN")" /etc/hosts; then IP=""; fi
+			;;
+	esac
+
 	if [ -n "$IP" ]; then
 		# Only remove entries for exactly our name, "loxberry" must not remove
 		# "loxberry-test". The loopback lines only lose the name.
