@@ -145,6 +145,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/msudp_mem_{$msnr}_{$udpport}.json";
+	$mem_changed = false;
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -181,10 +182,14 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 		$mem['Main']['lastMSRebootCheck'] = time();
 		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
@@ -212,24 +217,34 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 			if(!isset($mem[$prefixsection])) {
 				$mem[$prefixsection] = array();
 			}
-			$mem[$prefixsection] = array_merge($mem[$prefixsection], $newparams);
-			// array_push($mem['Params'], $newparams);
-			//echo "AFTER:\n";
-			//echo var_dump($mem);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
-			
+			// array_replace keeps numeric names, array_merge would renumber them
+			$mem[$prefixsection] = array_replace($mem[$prefixsection], $newparams);
+			$mem_changed = true;
 		}
 	} else {
 		$udpres = "cached";
 	}
 	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
+	}
+	
 	return $udpres;
 }
 
+// _mem_write (internal)
+// Saves the memory of msudp_send_mem and mshttp_send_mem
+function _mem_write($memfile, $mem)
+{
+	file_put_contents($memfile, json_encode( $mem, JSON_PRETTY_PRINT, 20));
+	chown($memfile, "loxberry");
+	chgrp($memfile, "loxberry");
+}
+
 // mshttp_call
+// Returns: array( $value, $code, $resp )
+// If the request failed, $code is 500 and a fourth element has the real HTTP
+// response code (0 = no answer from the Miniserver)
 function mshttp_call($msnr, $command) 
 {
 	$ms = LBSystem::get_miniservers();
@@ -254,7 +269,7 @@ function mshttp_call($msnr, $command)
 	if($curl_code != 200) {	
    // echo "Errors occured\n";
 		error_log("mshttp_call: Error fetching $url: HTTP $curl_code");
-		return array (null, 500, null);
+		return array (null, 500, null, $curl_code);
 	}
 	
 	preg_match ( '/value\=\"(.*?)\"/' , $resp, $matches );
@@ -405,16 +420,7 @@ function mshttp_send($msnr, $inputs, $value = null)
 		$input_was_string = true;
 	}
 	
-	foreach ($inputs as $input => $val) {
-		// echo "Sending param: $input = $val \n";
-		list($respvalue, $respcode) = mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val)); 
-		// echo "Responseval: $respvalue Respcode: $respcode\n";
-		if($respcode == 200) {
-			$response[$input] = $respvalue;
-		} else {
-			$response[$input] = null;
-		}
-	}
+	list($response) = _mshttp_send($msnr, $inputs);
 	
 	if (isset($input_was_string)) {
 		
@@ -424,6 +430,32 @@ function mshttp_send($msnr, $inputs, $value = null)
 	}
 }
 
+// _mshttp_send (internal)
+// Returns: array( $response, $notreached )
+//   $response   Response value of every input, null if it failed
+//   $notreached Names that did not reach the Miniserver (no answer or HTTP 5xx).
+//               An input the Miniserver does not know (404) is not in there.
+function _mshttp_send($msnr, $inputs)
+{
+	$response = null;
+	$notreached = array();
+	
+	foreach ($inputs as $input => $val) {
+		// echo "Sending param: $input = $val \n";
+		$result = mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val)); 
+		if($result[1] == 200) {
+			$response[$input] = $result[0];
+		} else {
+			$response[$input] = null;
+			if( $result[2] === null && ( empty($result[3]) || $result[3] >= 500 ) ) {
+				$notreached[] = $input;
+			}
+		}
+	}
+	
+	return array($response, $notreached);
+}
+
 // mshttp_send_mem
 function mshttp_send_mem($msnr, $params, $value = null)
 {
@@ -431,6 +463,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/mshttp_mem_{$msnr}.json";
+	$mem_changed = false;
 	
 	if(file_exists($memfile)) {
 		// echo "Read file\n";
@@ -453,10 +486,14 @@ function mshttp_send_mem($msnr, $params, $value = null)
 		$mem['Main']['lastMSRebootCheck'] = time();
 		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
@@ -488,17 +525,21 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	}
 	
 	if(!empty($newparams)) {
-		$httpres = mshttp_send($msnr, $newparams);
-		if ($httpres != null) {
-			if(!isset($mem['Params'])) {
-				$mem['Params'] = array();
-			}
-			$mem['Params'] = array_merge($mem['Params'], $newparams);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
+		list($httpres, $notreached) = _mshttp_send($msnr, $newparams);
+		if(!isset($mem['Params'])) {
+			$mem['Params'] = array();
 		}
+		// array_replace keeps numeric names, array_merge would renumber them
+		$mem['Params'] = array_replace($mem['Params'], $newparams);
+		// Send these again with the next call, even if the value is unchanged
+		foreach ($notreached as $param) {
+			unset($mem['Params'][$param]);
+		}
+		$mem_changed = true;
+	}
+	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
 	}
 	
 	// We need to generate a response for all values if it came from ram
