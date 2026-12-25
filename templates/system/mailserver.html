@@ -257,13 +257,14 @@ $(function() {
 		}
 	  });
 	
-	// Change the SMTP port on click events
+	// Change the SMTP port on click events, but keep a port that fits or was entered by the user
 	$('#smtpcrypt').click(function() {
-		if( $(this).is(':checked') ) 
-			$('#smtpport').val("587");
-		else 
-			$('#smtpport').val("25");
-	
+		var port = $.trim( $('#smtpport').val() );
+		if( $(this).is(':checked') ) {
+			if( port == "" || port == "25" ) $('#smtpport').val("587");
+		} else {
+			if( port == "" || port == "587" || port == "465" ) $('#smtpport').val("25");
+		}
 	});
 	
 	// Form submit 

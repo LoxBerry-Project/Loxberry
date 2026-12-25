@@ -165,6 +165,7 @@ LOGINF "Too late - let the game begin!";
 
 # Stop autofs
 LOGINF "Stopping autofs service";
+my $autofs_stopped = 1;
 execute( command => "/bin/systemctl stop autofs", log => $log );
 
 LOGINF "Syncing all filesystems";
@@ -172,6 +173,8 @@ execute( command => "/bin/sync", log => $log );
 sleep 1;
 
 # Unmount mounted destination partitions
+# Only rmdir the mount point: another drive may still be mounted there, or the
+# folder may contain files that were written while no drive was mounted.
 for my $i (1..3) {
 	LOGINF "Unmount Try $i";
 	if ($targetdevice->{isblock}) {
@@ -179,14 +182,14 @@ for my $i (1..3) {
 			LOGDEB "umount ".$partition->{path};
 			my ($rc) = execute( command => "/bin/umount -q -f -A ".$partition->{path}, log => $log );
 			if ($rc eq "0" && -e $partition->{mountpoint}) {
-				execute ( command => "rm -rf $partition->{mountpoint}" );
+				rmdir($partition->{mountpoint});
 			}
 		}
 	} else {
 		LOGDEB "umount /dev/".$targetdevice->{target};
 		my ($rc) = execute( command => "/bin/umount -q -f -A /dev/".$targetdevice->{target}, log => $log );
 		if ($rc eq "0" && -e $targetdevice->{oldmountpoint}) {
-			execute ( command => "rm -rf $targetdevice->{oldmountpoint}" );
+			rmdir($targetdevice->{oldmountpoint});
 		}
 	}
 	sleep 1;
@@ -307,25 +310,28 @@ for my $i (1..3) {
 			LOGDEB "umount ".$partition->{path};
 			my ($rc) = execute( command => "/bin/umount -q -f -A ".$partition->{path}, log => $log );
 			if ($rc eq "0" && -e $partition->{mountpoint}) {
-				execute ( command => "rm -rf $partition->{mountpoint}" );
+				rmdir($partition->{mountpoint});
 			}
 		}
 	} else {
 		LOGDEB "umount /dev/".$targetdevice->{target};
 		my ($rc) = execute( command => "/bin/umount -q -f -A /dev/".$targetdevice->{target}, log => $log );
 		if ($rc eq "0" && -e $targetdevice->{oldmountpoint}) {
-			execute ( command => "rm -rf $targetdevice->{oldmountpoint}" );
+			rmdir($targetdevice->{oldmountpoint});
 		}
 	}
 	sleep 1;
 }
 
 LOGINF "Formatting ext4 data partition $destpath (takes a minute or two)";
-execute( command => "/sbin/mkfs.ext4 ".$destpath, log => $log );
+my ($mkfsrc) = execute( command => "/sbin/mkfs.ext4 ".$destpath, log => $log );
+if ($mkfsrc ne "0") {
+	LOGCRIT "Could not format $destpath. Maybe it is still in use.";
+	exit(1);
+}
 
-# Re-Stop autofs
-LOGINF "Starting autofs service";
-execute( command => "/bin/systemctl start autofs", log => $log );
+# Restart autofs
+start_autofs();
 
 LOGINF "Running partprobe to re-read the new partition table";
 execute( command => "/sbin/partprobe", log => $log );
@@ -337,6 +343,20 @@ exit (0);
 ##########
 # Subs 
 ##########
+
+# Network shares need autofs - start it again after an error, too
+sub start_autofs
+{
+	return if (!$autofs_stopped);
+	$autofs_stopped = 0;
+	LOGINF "Starting autofs service";
+	execute( command => "/bin/systemctl start autofs", log => $log );
+}
+
+END {
+	local $?;
+	start_autofs();
+}
 
 # Block devices
 sub lsblk

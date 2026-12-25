@@ -143,6 +143,29 @@ LOGINF "Setting RemoveIPC=no for systemd-logind, so files of user loxberry in /d
 }
 
 # ---------------------------------------------------------------------------
+# Keep /etc/hosts up to date with dhcpcd too (#1661)
+#
+# sethosts.sh is linked into the hooks of dhclient. Debian 14 has no dhclient
+# (isc-dhcp-client) any more, ifupdown uses dhcpcd there. dhcpcd has only one
+# file for own hooks, so an existing one is left alone. Without dhcpcd the
+# link is never used.
+# ---------------------------------------------------------------------------
+LOGINF "Linking sethosts.sh for the DHCP client dhcpcd...";
+{
+	my $hook   = '/etc/dhcpcd.exit-hook';
+	my $target = "$lbhomedir/sbin/sethosts.sh";
+	if ( -l $hook and readlink($hook) eq $target ) {
+		LOGOK "$hook already points to $target.";
+	} elsif ( -e $hook or -l $hook ) {
+		LOGWARN "$hook already exists and is left unchanged - /etc/hosts may keep an old address when dhcpcd gets a new one.";
+	} elsif ( symlink( $target, $hook ) ) {
+		LOGOK "Symlink $hook created.";
+	} else {
+		LOGWARN "Could not create the symlink $hook: $!";
+	}
+}
+
+# ---------------------------------------------------------------------------
 # Watchdog: the Logging setting also controls the daemon's verbosity (#1596)
 #
 # The installers and update_v1.4 always started the watchdog daemon with -v
@@ -171,6 +194,23 @@ if ( -e "/etc/default/watchdog" ) {
 	}
 } else {
 	LOGINF "No /etc/default/watchdog - watchdog not installed, nothing to do.";
+}
+
+# ---------------------------------------------------------------------------
+# Rewrite loxberry.pth on every boot (#1661)
+#
+# The file belongs to one Python minor version: after a distro upgrade
+# "from loxberry import system" fails. system/daemons/system/ is excluded from
+# rsync, so the boot script is copied explicitly. It also runs once now, for
+# boxes that were upgraded already.
+# ---------------------------------------------------------------------------
+LOGINF "Installing the 01-pythonpth daemon script...";
+copy_to_loxberry('/system/daemons/system/01-pythonpth');
+execute( command => "chmod +x $lbhomedir/system/daemons/system/01-pythonpth", log => $log );
+execute( command => "dos2unix $lbhomedir/system/daemons/system/01-pythonpth", log => $log, ignoreerrors => 1 );
+my ($pthexitcode) = execute( command => "LBHOMEDIR=$lbhomedir $lbhomedir/system/daemons/system/01-pythonpth", log => $log, ignoreerrors => 1 );
+if ( $pthexitcode != 0 ) {
+	LOGWARN "Could not write loxberry.pth now (exit code $pthexitcode) - the next reboot tries again.";
 }
 
 # ---------------------------------------------------------------------------

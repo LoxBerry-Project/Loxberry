@@ -15,8 +15,8 @@ if [ "$LBHOMEDIR" == "" ]; then
 	exit 1
 fi
 
-if [ ! -e "$LBHOMEDIR/config/system/general.cfg" ] && [ ! -e "$LBHOMEDIR/config/system/general.cfg.default" ]; then
-	echo "$0: Cannot find general.cfg or general.cfg.default. Something is strange here. Exiting.<br>"
+if [ ! -e "$LBHOMEDIR/config/system/general.json" ] && [ ! -e "$LBHOMEDIR/config/system/general.json.default" ]; then
+	echo "$0: Cannot find general.json or general.json.default. Something is strange here. Exiting.<br>"
 	exit 1
 fi
 

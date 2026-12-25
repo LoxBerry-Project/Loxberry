@@ -826,10 +826,18 @@ public static function plugindb_changed_time()
 		} while(0);
 
 		$checkurl = "http://".$clouddnsaddress."/?getip&snr=".$miniservers[$msnr]['CloudURL']."&json=true";
-		$response = @file_get_contents($checkurl);
-		$http_status_line = $http_response_header[0];
+		// The status line comes from the stream, because $http_response_header is deprecated in PHP 8.6
+		// and its replacement http_get_last_response_headers() does not exist before PHP 8.4
+		$response = false;
+		$http_status_line = "";
+		$stream = @fopen($checkurl, "r", false, stream_context_create(array("http" => array("ignore_errors" => true))));
+		if ($stream) {
+			$http_status_line = stream_get_meta_data($stream)["wrapper_data"][0] ?? "";
+			$response = stream_get_contents($stream);
+			fclose($stream);
+		}
 		preg_match('{HTTP\/\S*\s(\d{3})}', $http_status_line, $match);
-		$http_status = $match[1];
+		$http_status = $match[1] ?? "";
 		if ($http_status !== "200") {
 			$miniservers[$msnr]['IPAddress'] = "0.0.0.0";
 			$miniservers[$msnr]['Port'] = "0";
@@ -1459,12 +1467,31 @@ function lox2epoch($loxepoche=null)
 
 # INTERNAL FUNCTION
 # Returns the delta of local time to UTC
+# Uses the system time zone like Perl's localtime() and Python (glibc): the TZ
+# variable if it is set, else /etc/localtime (its name from /etc/timezone if it
+# is a copy), else UTC. PHP itself ignores both and uses date.timezone, which
+# is UTC on Debian, so epoch2lox()/lox2epoch() were off by the UTC offset of
+# the LoxBerry.
 function tz_offset() {
-    $origin_tz = date_default_timezone_get();
-    $origin_dtz = new DateTimeZone($origin_tz);
-    $remote_dtz = new DateTimeZone('UTC');
-    $origin_dt = new DateTime("now", $origin_dtz);
-    $remote_dt = new DateTime("now", $remote_dtz);
-    $offset = $origin_dtz->getOffset($origin_dt) - $remote_dtz->getOffset($remote_dt);
-    return $offset;
+    $tz = getenv('TZ');
+    if ($tz !== false) {
+        $tz = ltrim(trim($tz), ':');
+        if ($tz === '') { $tz = 'UTC'; }
+    } else {
+        $tz = 'UTC';
+        $link = @readlink('/etc/localtime');
+        if ($link !== false && preg_match('#zoneinfo/(?:posix/|right/)?(.+)$#', $link, $m)) {
+            $tz = $m[1];
+        } elseif (is_file('/etc/localtime') && is_readable('/etc/timezone')) {
+            // /etc/localtime copied instead of linked: Debian keeps the name here
+            $tz = trim(file_get_contents('/etc/timezone'));
+        }
+    }
+    try {
+        $dtz = new DateTimeZone($tz);
+    } catch (Exception $e) {
+        // e.g. a POSIX TZ string like "CET-1CEST" that PHP cannot parse
+        $dtz = new DateTimeZone(date_default_timezone_get());
+    }
+    return $dtz->getOffset(new DateTime("now", new DateTimeZone('UTC')));
 }

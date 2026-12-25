@@ -6,7 +6,7 @@ use LoxBerry::JSON;
 use LoxBerry::Log;
 use File::Find::Rule;
 
-my $version = "3.0.0.4";
+my $version = "3.0.0.5";
 
 # Create a logging object
 my $log = LoxBerry::Log->new ( 
@@ -79,6 +79,9 @@ if ($exitcode < 1) {
 	}
 } else {
 	LOGERR "An error occurred while creating the backup. Check logfile of Clone_SD.";
+	# Do not delete older archives for a backup that failed
+	LOGINF "Keeping all existing archives." if ($cfg->{'Backup'}->{'Keep_archives'});
+	exit(1);
 }
 
 # Clean old backups
@@ -88,6 +91,7 @@ if ($cfg->{'Backup'}->{'Keep_archives'}) {
 	my @files = File::Find::Rule->file()
 		->name( $lbhostname . '_image_*.img*' )
 		->nonempty
+		->maxdepth(1) # not the copies someone keeps in a subfolder
         	->in( $storagepath );
 
 	my $i = 0;

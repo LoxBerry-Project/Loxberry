@@ -26,7 +26,7 @@ class intLog
 		if(isset($args["dbkey"])) {
 			$recreatestate = $this->log_db_recreate_session_by_id();
 			if (empty($recreatestate)) 
-				{ return null;
+				{ return;
 			}
 			# Always append to a recovered logfile
 			$this->params["append"] = 1;

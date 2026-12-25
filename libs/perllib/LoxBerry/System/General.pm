@@ -7,7 +7,7 @@ use strict;
 package LoxBerry::System::General;
 use parent 'LoxBerry::JSON';
 
-our $VERSION = "2.2.0.4";
+our $VERSION = "4.0.0.1";
 our $DEBUG;
 
 
@@ -126,6 +126,8 @@ sub _json2cfg
 		push ( @miniservers, 'CREDENTIALS_RAW='.$ms->{Credentials_raw} );
 		push ( @miniservers, 'NOTE='.$ms->{Note} );
 		push ( @miniservers, 'PORT='.$ms->{Port} );
+		push ( @miniservers, 'PORTHTTPS='.($ms->{Porthttps} || 443) );
+		push ( @miniservers, 'PREFERHTTPS='.($ms->{Preferhttps} // '') );
 		push ( @miniservers, 'USECLOUDDNS='.$ms->{Useclouddns} );
 		push ( @miniservers, 'CLOUDURLFTPPORT='.$ms->{Cloudurlftpport} );
 		push ( @miniservers, 'CLOUDURL='.$ms->{Cloudurl} );
@@ -186,6 +188,12 @@ EOF
 	print $fh join( "\n", @miniservers );
 	print $fh $binaries;
 	close $fh;
+	
+	# If root had to create the file, loxberry must still be able to write it
+	eval {
+		my ($login,$pass,$uid,$gid) = getpwnam("loxberry");
+		chown $uid, $gid, $self->{_generalcfg};
+	};
 
 }
 
