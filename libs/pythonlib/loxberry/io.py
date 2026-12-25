@@ -139,17 +139,31 @@ def mshttp_send(msnr, params):
 
     Returns {name: True/None} for multiple, or the single result for one.
     """
+    response, _notreached = _mshttp_send(msnr, params)
+    return _send_result(response)
+
+
+def _send_result(response):
+    """{name: result} for multiple names, or the single result for one."""
+    if len(response) == 1:
+        return next(iter(response.values()))
+    return response
+
+
+def _mshttp_send(msnr, params):
+    """Send the values. Returns (response, notreached): {name: True/None} and
+    the names that did not reach the Miniserver (no answer or HTTP 5xx). An
+    input the Miniserver does not know (404) is not in there."""
     response = {}
+    notreached = []
     for name, value in params.items():
         esc_n = urllib.parse.quote(str(name), safe="")
         esc_v = urllib.parse.quote(str(value), safe="")
-        _v, code, _raw = mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
+        _v, code, raw = mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
         response[name] = True if str(code) == "200" else None
-    if len(params) > 1:
-        return response
-    if len(params) == 1:
-        return response[next(iter(params))]
-    return response
+        if raw is None and (code is None or int(code) >= 500):
+            notreached.append(name)
+    return (response, notreached)
 
 
 def mshttp_send_mem(msnr, params):
@@ -195,9 +209,16 @@ def mshttp_send_mem(msnr, params):
             mem[name] = value
 
     memobj.write()
-    if newparams:
-        return mshttp_send(msnr, newparams)
-    return True
+    if not newparams:
+        return True
+
+    response, notreached = _mshttp_send(msnr, newparams)
+    if notreached:
+        # Send these again with the next call, even if the value is unchanged
+        for name in notreached:
+            del mem[name]
+        memobj.write()
+    return _send_result(response)
 
 
 # ---------------------------------------------------------------------------
@@ -280,9 +301,16 @@ def msudp_send_mem(msnr, udpport, prefix, params):
             sect[name] = value
 
     memobj.write()
-    if newparams:
-        return msudp_send(msnr, udpport, prefix, newparams)
-    return 1
+    if not newparams:
+        return 1
+
+    result = msudp_send(msnr, udpport, prefix, newparams)
+    if not result:
+        # Not sent: try again with the next call, even if the value is unchanged
+        for name in newparams:
+            del sect[name]
+        memobj.write()
+    return result
 
 
 # ---------------------------------------------------------------------------

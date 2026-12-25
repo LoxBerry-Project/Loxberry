@@ -131,23 +131,36 @@ sub mshttp_send
 		Carp::croak "mshttp_send: Illegal parameter list has odd number of values\n" . join("\n", @_) . "\n";
 	}
 	
-	require URI::Escape;
-	
 	my @params = @_;
+	my ($response) = _mshttp_send($msnr, @params);
+	return %$response if (@params > 2);
+	return $response->{$params[0]} if (@params == 2);
+}
+
+# Internal: sends the values and returns
+#  - hashref name => 1 (ok) or undef (failed)
+#  - arrayref with the names that did not reach the Miniserver (no answer or
+#    HTTP 5xx). An input the Miniserver does not know (404) is not in there.
+sub _mshttp_send
+{
+	my ($msnr, @params) = @_;
 	my %response;
+	my @notreached;
+	
+	require URI::Escape;
 	
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
 		print STDERR "Param: $params[$pidx] is $params[$pidx+1]\n" if ($DEBUG);
-		my ($respvalue, $respcode) = mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
+		my ($respvalue, $respcode, $rawdata) = mshttp_call($msnr, "/dev/sps/io/" . URI::Escape::uri_escape($params[$pidx]) . "/" . URI::Escape::uri_escape($params[$pidx+1]));
 		print STDERR "respvalue: $respvalue | respcode: $respcode\n" if ($DEBUG);
 		if($respcode == 200) {
 			$response{$params[$pidx]} = 1;
 		} else {
 			$response{$params[$pidx]} = undef;
+			push(@notreached, $params[$pidx]) if (! defined $rawdata and (! $respcode or $respcode >= 500));
 		}
 	}
-	return %response if (@params > 2);
-	return $response{$params[0]} if (@params == 2);
+	return (\%response, \@notreached);
 }
 
 sub mshttp_send_mem
@@ -227,7 +240,11 @@ sub mshttp_send_mem
 	$mem_sendall = 0;
 	
 	if (@newparams) {
-		return mshttp_send($msnr, @newparams);
+		my ($response, $notreached) = _mshttp_send($msnr, @newparams);
+		# Send these again with the next call, even if the value is unchanged
+		delete $memhash->{$_} for (@$notreached);
+		return %$response if (@newparams > 2);
+		return $response->{$newparams[0]};
 	} else {
 		return 1;
 	}
@@ -574,7 +591,13 @@ sub msudp_send_mem
 	$mem_sendall = 0;
 	
 	if (@newparams) {
-		return msudp_send($msnr, $udpport, $prefix, @newparams);
+		my $udpres = msudp_send($msnr, $udpport, $prefix, @newparams);
+		if (! $udpres) {
+			# Not sent: try again with the next call, even if the value is unchanged
+			my %failed = @newparams;
+			delete $memhash->{$prefixsection}->{$_} for (keys %failed);
+		}
+		return $udpres;
 	} else {
 		return 1;
 	}
