@@ -725,6 +725,10 @@ sub install {
 	if(!$plugin->{_isnew}) {
 		LOGINF "$LL{'INF_ISUPDATE'}";
 		$isupgrade = 1;
+		# Update the files under the name and folder the plugin was installed
+		# with - they differ from plugin.cfg if it was renamed at installation
+		$pname = $plugin->{name};
+		$pfolder = $plugin->{folder};
 		$plugin->{epoch_lastupdated} = time;
 		$statedata->{db_updated} = time;
 		$statedata->{last_plugin_update} = time;
@@ -750,7 +754,7 @@ sub install {
 		my @searchresult = LoxBerry::System::PluginDB->search(
 			name => $pname,
 			folder => $pfolder,
-			_condition => 'or'
+			_operator => 'or'
 		);
 		if(@searchresult) {
 			# Add 3 chars of md5 hash to pname and folder
@@ -760,7 +764,7 @@ sub install {
 			@searchresult = LoxBerry::System::PluginDB->search(
 				name => $pname,
 				folder => $pfolder,
-				_condition => 'or'
+				_operator => 'or'
 			);
 			if(@searchresult) {
 				# Also in use -> stop
