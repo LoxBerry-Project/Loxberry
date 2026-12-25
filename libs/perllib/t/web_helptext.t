@@ -41,10 +41,12 @@ sub page {
 	my $out = qx("$^X" "-I$repo/libs/perllib" "$home/$path" 2>&1);
 	is( $?, 0, 'page runs' ) or diag($out);
 	like( $out, qr/BODY/, 'page is complete' );
+	unlike( $out, qr/couldn't (?:open|read)|No such file/i, 'no error in the log' );
 	return join( ',', $out =~ /(FROM TEMPLATE PHRASE|FROM OLD TEMPLATE|OWN TEXT|No further help available|<!--\$helptext-->)/g );
 }
 
 is( page( '', '' ), 'No further help available', 'no help: default text' );
+is( page( '', '', 'webfrontend/htmlauth/system/demo.cgi' ), 'No further help available', 'no help on a system page: default text' );
 
 is( page( '', 'help.html' ), 'FROM TEMPLATE PHRASE', 'help template with language file' );
 is( page( '', 'old.html' ),  'FROM OLD TEMPLATE',    'help template in the language folder' );

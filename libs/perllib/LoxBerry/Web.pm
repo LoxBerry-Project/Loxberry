@@ -193,15 +193,15 @@ sub pagestart
 	# Help for plugin calls
 	if (! defined $ownhelptext and !$systemcall) {
 		print STDERR "-- PLUGIN Help Template --\n" if ($DEBUG);
-		if (-e "$LoxBerry::System::lbptemplatedir/help/$helptemplate") {
+		if (-f "$LoxBerry::System::lbptemplatedir/help/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbptemplatedir/help/$helptemplate";
 			$langfile = "$LoxBerry::System::lbptemplatedir/lang/$helptemplate";
 			$ismultilang = 1;
-		} elsif (-e "$LoxBerry::System::lbptemplatedir/$lang/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbptemplatedir/$lang/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbptemplatedir/$lang/$helptemplate";
-		} elsif (-e "$LoxBerry::System::lbptemplatedir/en/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbptemplatedir/en/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbptemplatedir/en/$helptemplate";
-		} elsif (-e "$LoxBerry::System::lbptemplatedir/de/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbptemplatedir/de/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbptemplatedir/de/$helptemplate";
 		}
 	}
@@ -209,15 +209,15 @@ sub pagestart
 	# Help for system calls
 	if (! defined $ownhelptext and $systemcall) {
 		print STDERR "-- SYSTEM Help Template --\n" if ($DEBUG);
-		if (-e "$LoxBerry::System::lbstemplatedir/help/$helptemplate") {
+		if (-f "$LoxBerry::System::lbstemplatedir/help/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbstemplatedir/help/$helptemplate";
 			$langfile = "$LoxBerry::System::lbstemplatedir/lang/$helptemplate";
 			$ismultilang = 1;
-		} elsif (-e "$LoxBerry::System::lbstemplatedir/$lang/help/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbstemplatedir/$lang/help/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbstemplatedir/$lang/help/$helptemplate";
-		} elsif (-e "$LoxBerry::System::lbstemplatedir/en/help/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbstemplatedir/en/help/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbstemplatedir/en/help/$helptemplate";
-		} elsif (-e "$LoxBerry::System::lbstemplatedir/de/help/$helptemplate") {
+		} elsif (-f "$LoxBerry::System::lbstemplatedir/de/help/$helptemplate") {
 			$templatepath = "$LoxBerry::System::lbstemplatedir/de/help/$helptemplate";
 		}
 	}
