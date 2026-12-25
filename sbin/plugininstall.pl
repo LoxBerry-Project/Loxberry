@@ -1617,7 +1617,7 @@ sub purge_installation {
 	# 3. Run uninstall script (only on uninstall)
 	if( $pname and $option eq "all" ) {
 		# Executing uninstall script
-		if (my @files = glob("$lbhomedir/data/system/uninstall/$pname*")) {
+		if (my @files = plugin_scripts("$lbhomedir/data/system/uninstall")) {
 			LOGINF "$LL{'INF_START_UNINSTALL_EXE'}";
 			foreach my $file ( @files ) {
 				if (-f "$file" ) {
@@ -1648,13 +1648,15 @@ sub purge_installation {
 
 	if ($pname) {
 		# 4. Delete uninstall file
-		if (-f "$lbhomedir/data/system/uninstall/$pname") {
+		if (my @files = plugin_scripts("$lbhomedir/data/system/uninstall")) {
 			LOGINF "Deleting uninstall file...";
-			execute( command => "rm -fv $lbhomedir/data/system/uninstall/$pname* >> $logfile 2>&1" );
+			execute( command => "rm -fv @files >> $logfile 2>&1" );
 		}
 		# 5. Delete daemon
-		LOGINF "Deleting daemon...";
-		execute( command => "rm -fv $lbhomedir/system/daemons/plugins/$pname* >> $logfile 2>&1" );
+		if (my @files = plugin_scripts("$lbhomedir/system/daemons/plugins")) {
+			LOGINF "Deleting daemon...";
+			execute( command => "rm -fv @files >> $logfile 2>&1" );
+		}
 		# 6. Delete Sudoers
 		LOGINF "Deleting sudoers file";
 		execute( command => "rm -fv $lbhomedir/system/sudoers/$pname >> $logfile 2>&1" );
@@ -1694,6 +1696,29 @@ sub purge_installation {
 	}
 
 	return;
+
+}
+
+#####################################################
+# Daemon or uninstall scripts of this plugin
+#####################################################
+
+# The installer names the first script like the plugin and numbers further ones
+# (name, name1, name2). Matching "name*" would also catch every other plugin
+# whose name starts with the same characters (#1705).
+sub plugin_scripts {
+
+	my ($dir) = @_;
+
+	# "name2" can also be the script of another plugin with that name
+	my %others = map { $_->{PLUGINDB_NAME} => 1 } grep { defined $_->{PLUGINDB_NAME} } LoxBerry::System::get_plugins();
+	delete $others{$pname};
+
+	opendir( my $dh, $dir ) or return;
+	my @names = sort grep { /^\Q$pname\E\d*\z/ and !$others{$_} } readdir($dh);
+	closedir($dh);
+
+	return map { "$dir/$_" } @names;
 
 }
 
