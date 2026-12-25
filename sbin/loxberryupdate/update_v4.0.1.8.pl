@@ -293,17 +293,18 @@ unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/
 	} elsif ( system("systemctl is-active --quiet apache2.service") != 0 ) {
 		LOGINF "Final state: login page and modules enabled, configtest OK. Apache is not running - the login page is active with its next start.";
 	} else {
-		# New modules need a restart; an update started from the WebUI keeps running
-		# (its browser still sends the Basic credentials, which stay valid).
-		execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
+		# No restart: an update started from the WebUI runs in the cgroup of
+		# apache2.service, a restart would end the update itself. A graceful
+		# reload loads the new modules as well.
+		execute( command => "systemctl reload apache2.service", log => $log, ignoreerrors => 1 );
 		sleep(2);
 		if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
-			LOGOK "Final state: Apache restarted - the login page is active.";
+			LOGOK "Final state: Apache reloaded - the login page is active.";
 			LOGINF "Note: a browser link or bookmark with credentials in the address (http://user:password\@loxberry/admin/...) now opens the login page. Use /auth/ instead of /admin/ in such links - /auth/ keeps Basic auth. Scripts, curl and the Miniserver are not affected.";
 		} else {
 			LOGERR "Apache is not running after enabling the login page - undoing the change...";
 			$flrollback->();
-			execute( command => "systemctl restart apache2.service", log => $log, ignoreerrors => 1 );
+			execute( command => "systemctl reload-or-restart apache2.service", log => $log, ignoreerrors => 1 );
 			sleep(2);
 			if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
 				LOGINF "Apache is running again with the Basic auth popup.";
