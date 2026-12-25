@@ -493,6 +493,14 @@ sub logdb_cleanup
 	my @keystodelete;
 	my %logcount;
 	
+	# Several sessions can use the same logfile (fixed filename, e.g. the MQTT
+	# Gateway or a script started by cron). Only obsolete sessions are removed
+	# then, the file stays as long as a remaining session uses it. So the files
+	# are deleted after the loop, when all remaining sessions are known.
+	my %keepfiles;
+	my @oldsessions;
+	my @surplussessions;
+	
 	for my $key (@logs) {
 		#LOGDEB "Processing key $key->{KEY} from $key->{PACKAGE}/$key->{NAME} (file $key->{FILENAME})";
 		
@@ -504,8 +512,10 @@ sub logdb_cleanup
 			next;
 		}
 		
-		next if ($key->{PACKAGE} eq "Plugin Installation");
-		next if ($key->{PACKAGE} eq "LoxBerry Update" and $key->{NAME} eq "update");
+		if ( $key->{PACKAGE} eq "Plugin Installation" or ($key->{PACKAGE} eq "LoxBerry Update" and $key->{NAME} eq "update") ) {
+			$keepfiles{$key->{'FILENAME'}} = 1;
+			next;
+		}
 		
 		# Delete plugin entries older than $max_age (60) days
 
@@ -534,10 +544,8 @@ sub logdb_cleanup
 			if ( defined($endtime_epoch) and $endtime_epoch < (time-$maxage_days*24*60*60) ) {
 				my $startdmy = eval { $starttime_epoch->dmy(".") } // "unknown";
 				my $enddmy = ref($endtime_epoch) ? $endtime_epoch->dmy(".") : scalar localtime($endtime_epoch);
-				LOGINF "Session $key->{PACKAGE}/$key->{NAME} '$key->{'LOGSTARTMESSAGE'}' ($startdmy-$enddmy) too old - deleting file and dbkey";
-				unlink $key->{'FILENAME'} if -e $key->{'FILENAME'};
-				unlink $key->{'FILENAME'} . ".gz" if -e $key->{'FILENAME'} . ".gz";
-				push @keystodelete, $key->{'KEY'};
+				LOGINF "Session $key->{PACKAGE}/$key->{NAME} '$key->{'LOGSTARTMESSAGE'}' ($startdmy-$enddmy) too old - deleting dbkey, and file if no other session uses it";
+				push @oldsessions, $key;
 				next;
 			}
 		# }
@@ -545,6 +553,22 @@ sub logdb_cleanup
 		# Count and delete (more than 24 per package)
 		$logcount{$key->{'PACKAGE'}}{$key->{'NAME'}}++;
 		if ($logcount{$key->{'PACKAGE'}}{$key->{'NAME'}} > 24) {
+			push @surplussessions, $key;
+			next;
+		}
+		
+		$keepfiles{$key->{'FILENAME'}} = 1;
+	}
+	
+	for my $key (@oldsessions) {
+		push @keystodelete, $key->{'KEY'};
+		next if ($keepfiles{$key->{'FILENAME'}});
+		unlink $key->{'FILENAME'} if -e $key->{'FILENAME'};
+		unlink $key->{'FILENAME'} . ".gz" if -e $key->{'FILENAME'} . ".gz";
+	}
+	
+	for my $key (@surplussessions) {
+		if ( !$keepfiles{$key->{'FILENAME'}} and -e $key->{'FILENAME'} ) {
 			LOGDEB "Filename $key->{FILENAME} will be deleted, it is more than 24 in $key->{'PACKAGE'}/$key->{'NAME'}";
 			open( my $fh, '>', $key->{'FILENAME'}); print $fh "<INFO> Loxberry Log Maintenance cleaned up logfile " .  currtime(); close($fh);
 			unlink ($key->{'FILENAME'}) or 
@@ -554,10 +578,9 @@ sub logdb_cleanup
 					next;
 				}
 			};
-			push @keystodelete, $key->{'KEY'};
-			# log_db_delete_logkey($dbh, $key->{'LOGKEY'});
-			next;
 		}
+		push @keystodelete, $key->{'KEY'};
+		# log_db_delete_logkey($dbh, $key->{'LOGKEY'});
 	}
 	
 	LOGINF "Init database for deletion of logkeys";
