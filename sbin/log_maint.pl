@@ -135,6 +135,50 @@ sub truncate_logfile
 }
 
 #############################################################
+# archive_logfile
+#
+# Writes $file to $file.gz and returns 1 on success, 0 on failure. The caller
+# must not empty the logfile on failure: without the archive (e.g. log ramdisk
+# full, folder not writable) its content would be lost.
+#############################################################
+
+sub archive_logfile
+{
+	my ($file) = @_;
+
+	my ($mode, $uid, $gid) = (stat($file))[2,4,5];
+	unlink ("$file.gz") if (-e "$file.gz");
+	my $output = qx{yes 2>/dev/null | $bins->\{GZIP\} --keep --best "$file" 2>&1};
+	# Exit code 2 is only a warning (e.g. owner not preserved), the archive is complete
+	if ( ($? != 0 and $? >> 8 != 2) or ! -s "$file.gz" ) {
+		$output =~ s/\s+/ /g;
+		LOGERR "--> Could not archive $file: $output";
+		return 0;
+	}
+	chown $uid, $gid, "$file.gz";
+	chmod $mode & 07777, "$file.gz";
+	return 1;
+}
+
+#############################################################
+# logfile_end - returns the last lines of a logfile (up to 1 MB)
+#############################################################
+
+sub logfile_end
+{
+	my ($file) = @_;
+
+	my $max = 1024*1024;
+	open( my $fh, '<:raw', $file ) or return "";
+	if ( -s $fh > $max ) {
+		seek( $fh, -$max, 2 );
+		<$fh>; # skip the first, incomplete line
+	}
+	local $/;
+	return <$fh> // "";
+}
+
+#############################################################
 # logfiles_cleanup for all logfiles
 #############################################################
 
@@ -189,13 +233,13 @@ sub logfiles_cleanup
 				next;
 			}
 			LOGDEB "--> $file (Size is: " . sprintf("%.1f",(-s "$file")/1000/1000) . " MB) will be GZIP'd.";
-			my ($dev,$ino,$mode,$nlink,$uid,$gid,$rdev,$size,$atime,$mtime,$ctime,$blksize,$blocks) = stat("$file");
-			unlink ("$file.gz") if (-e "$file.gz");
-			qx{yes | $bins->\{GZIP\} --keep --best "$file"};
+			if ( ! archive_logfile($file) ) {
+				# The space is needed, so shrink the log anyway, but keep its end
+				truncate_logfile( $file, "<INFO> Loxberry Log Maintenance could not archive this logfile and kept only its end " . currtime() . "\n" . logfile_end($file) );
+				next;
+			}
 			truncate_logfile( $file, "<INFO> Loxberry Log Maintenance cleaned up logfile " . currtime() );
 			# unlink($file);
-			chown $uid, $gid, "$file\.gz";
-			chmod $mode, "$file\.gz";
 		}	
 
 		LOGDEB "Scanning $_ for LOG-Files >= " . $logdays . " days and GZIP them...";
@@ -215,17 +259,14 @@ sub logfiles_cleanup
 				next;
 			}
 			LOGDEB "--> $file (Age is: " . sprintf("%.1f",(-M "$file")) . " days) will be GZIP'd.";
-			my ($dev,$ino,$mode,$nlink,$uid,$gid,$rdev,$size,$atime,$mtime,$ctime,$blksize,$blocks) = stat("$file");
-			unlink ("$file.gz") if (-e "$file.gz");
-			qx{yes | $bins->\{GZIP\} --keep --best "$file"};
+			# Not archived: keep the log, the next run tries again
+			next if ( ! archive_logfile($file) );
 			# Truncate in place instead of unlink (copytruncate): a daemon
 			# holding the file open keeps writing into its inode - unlink
 			# would not free the space and the daemon would log into the
 			# void. The empty stub is skipped by ->nonempty above, so the
 			# archive is not overwritten by a re-gzip of the stub later.
 			truncate_logfile( $file );
-			chown $uid, $gid, "$file\.gz";
-			chmod $mode, "$file\.gz";
 		}
 
 		LOGDEB "Scanning $_ for GZ-Files >= " . $gzdays . " days and DELETE them...";
