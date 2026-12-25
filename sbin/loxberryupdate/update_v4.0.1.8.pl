@@ -12,6 +12,62 @@ use LoxBerry::JSON;
 
 init();
 
+# The normal update preserves user data. Install the bundled starter themes
+# only when neither half of the destination pair already exists.
+seed_studio_themes();
+# Fonts, icons and wallpaper shipped for these themes (/data/ is not synchronized).
+copy_to_loxberry('/data/system/themes/assets', 'loxberry');
+
+sub seed_studio_themes {
+    return if !defined $updatedir || !-d $updatedir;
+    require File::Copy;
+    require File::Temp;
+    my ($uid, $gid) = (getpwnam('loxberry'))[2, 3];
+    if (!defined $uid || !defined $gid) {
+        LOGWARN "Skipping Studio starter themes: user loxberry is missing.";
+        return;
+    }
+    my @dirs = qw(config/system/themes data/system/themes);
+    for my $relative (@dirs) {
+        my $dir = "$lbhomedir/$relative";
+        if (-l $dir) { LOGWARN "Skipping Studio starter themes: unsafe directory $dir."; return; }
+        if (!-d $dir) {
+            if (!mkdir($dir, 0755) || !chown($uid, $gid, $dir)) {
+                LOGWARN "Cannot prepare Studio theme directory $dir: $!";
+                return;
+            }
+        }
+    }
+    for my $id (qw(classic-mac horror liquid-glass user-hellgruen user-rose)) {
+        my @relative = ("$dirs[0]/$id.json", "$dirs[1]/theme-$id.css");
+        my @targets = map { "$lbhomedir/$_" } @relative;
+        next if grep { -e $_ || -l $_ } @targets;
+        next if grep { !-f "$updatedir/$_" || -l "$updatedir/$_" } @relative;
+        my (@temp, @published);
+        my $ok = eval {
+            for my $i (0, 1) {
+                my ($fh, $file) = File::Temp::tempfile('.studio-seed-XXXXXXXX', DIR => "$lbhomedir/$dirs[$i]", UNLINK => 0);
+                push @temp, $file;
+                close($fh) or die "Cannot close temporary file: $!";
+                File::Copy::copy("$updatedir/$relative[$i]", $file) or die "Cannot copy starter theme: $!";
+                chown($uid, $gid, $file) or die "Cannot set theme ownership: $!";
+                chmod($i == 0 ? 0600 : 0644, $file) or die "Cannot set theme permissions: $!";
+            }
+            for my $i (1, 0) {
+                link($temp[$i], $targets[$i]) or die "Cannot publish starter theme: $!";
+                push @published, $targets[$i];
+            }
+            1;
+        };
+        if (!$ok) {
+            my $error = $@;
+            unlink @published;
+            LOGWARN "Could not install Studio starter theme $id: $error";
+        }
+        unlink @temp;
+    }
+}
+
 # apache2ctl lives in sbin - not every caller has it in PATH
 $ENV{PATH} = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 

@@ -1,14 +1,16 @@
 #!/usr/bin/perl
+# Version: 3.0.0.4 - Theme-Wechsel mit SDK-Sperre und gepruefter Header-Erzeugung.
 use strict;
 use warnings;
 use CGI qw/:standard/;
 use Scalar::Util qw(looks_like_number);
 use LoxBerry::System;
+use LoxBerry::Theme qw(get_theme);
 
 # use LoxBerry::JSON;
 use JSON;
 			
-my $version = "3.0.0.0"; # Version of this script
+my $version = "3.0.0.4"; # Version of this script
 			
 ## ABOUT %response
 ## The END block sends the %response as json automatically
@@ -54,9 +56,56 @@ elsif ($action eq 'plugin-autoupdate') { plugindb_update('autoupdate', $R::plugi
 elsif ($action eq 'testenvironment') {  &testenvironment; }
 elsif ($action eq 'changelanguage') { change_generaljson("Base->Lang", $value);}
 elsif ($action eq 'changecountry') { change_generaljson("Base->Country", $value);}
+elsif ($action eq 'listthemes') {
+	# Activation uses registry selectability; Studio editing restrictions are separate.
+	$response{themes} = [ map { { id => $_->{id}, name => $_->{name} } }
+		grep { $_->{type} eq 'user' && $_->{selectable} && (!exists($_->{show_in_myloxberry}) || $_->{show_in_myloxberry}) } LoxBerry::Theme::list_themes() ];
+	$response{error} = 0;
+	$response{message} = 'OK';
+}
 elsif ($action eq 'changetheme') {
-	if ($value =~ /^(soft-rounded|clean-admin|glass|classic-lb)$/) {
-		change_generaljson("Base->Theme", $value);
+	my $origin = $ENV{HTTP_ORIGIN};
+	my ($origin_host) = defined($origin) ? ($origin =~ m{\Ahttps?://([^/]+)\z}i) : ();
+	if (($ENV{REQUEST_METHOD} // '') ne 'POST'
+			|| ($ENV{HTTP_X_LOXBERRY_STUDIO} // '') ne '1'
+			|| ($ENV{HTTP_SEC_FETCH_SITE} // '') eq 'cross-site'
+			|| (defined($origin) && (!defined($origin_host) || lc($origin_host) ne lc($ENV{HTTP_HOST} // '')))) {
+		$response{error} = 1;
+		$response{message} = 'Invalid theme change request.';
+		exit;
+	}
+	my $theme = get_theme($value);
+	if (!$theme || !$theme->{selectable}) {
+		theme_change_error('The selected theme is unavailable. Check that its CSS file is installed.');
+	} else {
+		my $saved = eval {
+			require LoxBerry::System::General;
+			my $json = LoxBerry::System::General->new();
+			my $cfg = $json->open(lockexclusive => 1, locktimeout => 5) or die "Cannot lock general.json";
+			die "Invalid general.json structure" if ref($cfg) ne 'HASH' || ref($cfg->{Base}) ne 'HASH' || ref($cfg->{Base}{Theme});
+			if (($cfg->{Base}{Theme} // '') ne $theme->{id}) {
+				$cfg->{Base}{Theme} = $theme->{id};
+				$json->write() or die "Cannot write general.json";
+			}
+			1;
+		};
+		if (!$saved) {
+			warn "Theme activation: $@";
+			theme_change_error('Could not save the selected theme. Check the system configuration permissions.');
+		} else {
+			# Erst nach Freigabe der SDK-Sperre die gemeinsamen JQM-Header erneuern.
+			my $generated = eval { LoxBerry::Theme::regenerate_legacy_headers(); 1; };
+			if (!$generated) {
+				warn "Theme header generation: $@";
+				theme_change_error('The theme was saved, but legacy headers could not be regenerated.');
+				# Die Auswahl ist gespeichert: Frontend neu laden und SDK-Warnung anzeigen.
+				$response{error} = 0;
+				$response{warning} = 'legacy_headers';
+			} else {
+				$response{error} = 0;
+				$response{message} = 'OK';
+			}
+		}
 	}
 }
 elsif ($action eq 'plugininstall-status') { plugininstall_status(); }
@@ -408,6 +457,18 @@ sub recreate_generalcfg
 	return 1;
 }
 
+
+sub theme_change_error
+{
+	my ($message) = @_;
+	$response{error} = 1;
+	$response{message} = $message;
+	$response{notified} = eval {
+		LoxBerry::Theme::notify_error({
+			PACKAGE => 'myloxberry', NAME => 'theme', SEVERITY => 3, MESSAGE => $message,
+		});
+	} ? 1 : 0;
+}
 
 END {
 

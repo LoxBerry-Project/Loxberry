@@ -1,3 +1,4 @@
+<!-- Version: 4.0.1.49 - Keep saved selection and SDK notifications consistent. -->
 <!-- ** START template/system/myloxberry.html 08.01.2019 21:38:45 ************************************************************************************ -->
 <TMPL_IF form1>
 	<form method="post" data-ajax="false" name="main_form" id="main_form" action="<TMPL_VAR SELFURL>" style="max-width:80%;margin:0 auto">
@@ -29,11 +30,16 @@
 				<TMPL_VAR MYLOXBERRY.LABEL_SELECTTHEME>
 			</div>
 			<div class="lb-form-field">
-				<select class="lb-select" name="themeselector" id="themeselector" data-role="none">
-					<option value="classic-lb">Classic LoxBerry</option>
-					<option value="soft-rounded">Soft &amp; Rounded (Alpha)</option>
-					<option value="clean-admin">Clean Admin (Alpha)</option>
-					<option value="glass">Glassmorphism (Alpha)</option>
+				<select class="lb-select" name="themeselector" id="themeselector" data-role="none"
+					data-user-themes="<TMPL_VAR MYLOXBERRY.LABEL_USER_THEMES ESCAPE=HTML>"
+					data-theme-load-error="<TMPL_VAR MYLOXBERRY.ERR_LOAD_THEMES ESCAPE=HTML>"
+					data-theme-change-error="<TMPL_VAR MYLOXBERRY.ERR_CHANGE_THEME ESCAPE=HTML>">
+					<optgroup label="<TMPL_VAR MYLOXBERRY.LABEL_CORE_THEMES ESCAPE=HTML>">
+						<option value="classic-lb">Classic LoxBerry</option>
+						<option value="soft-rounded">Soft &amp; Rounded (Alpha)</option>
+						<option value="clean-admin">Clean Admin (Alpha)</option>
+						<option value="glass">Glassmorphism (Alpha)</option>
+					</optgroup>
 				</select>
 			</div>
 		</div>
@@ -105,19 +111,84 @@
 					});
 			});
 
-			// Theme: Dropdown setzt Wert und wechselt direkt
+			// Theme: Dropdown setzt Wert und wechselt direkt.
+			// User-Themes werden durch das integrierte Design Studio verwaltet und
+			// ueber /admin/system/themes/theme-file.cgi ausgeliefert.
+			// Der Wert ist z.B. user-classic-windows.
 			var currentTheme = "<TMPL_VAR CURRENTTHEME>" || "soft-rounded";
-			$("#themeselector").val(currentTheme);
+			var themeSelector = $("#themeselector");
+
+			function showThemeError(message, notified) {
+				function refreshNotifications() {
+					if (typeof btnnotifies_get === "function") btnnotifies_get(true);
+				}
+				if (notified) {
+					refreshNotifications();
+					return $.Deferred().resolve().promise();
+				}
+				return $.post("/admin/system/ajax/ajax-notification-handler.cgi", {
+					action: "notifyext", PACKAGE: "myloxberry", NAME: "theme",
+					SEVERITY: 3, MESSAGE: message
+				}).done(refreshNotifications).fail(function() {
+					console.error(message);
+				});
+			}
+
+			function setCurrentThemeSelection() {
+				// An active hidden theme remains active without adding an option.
+				$("#themeselector").val(currentTheme);
+			}
+
+			$.getJSON("/admin/system/ajax/ajax-config-handler.cgi", { action: "listthemes" })
+				.done(function(data) {
+					if (!data || Number(data.error) !== 0) {
+						showThemeError(themeSelector.attr("data-theme-load-error"));
+						return;
+					}
+					var themes = (data && data.themes) ? data.themes : [];
+					if (themes.length > 0) {
+						var group = $('<optgroup data-generated="user-themes"></optgroup>').attr('label', themeSelector.attr('data-user-themes'));
+						$.each(themes, function(index, theme) {
+							if (!theme || !theme.id || !theme.name) return;
+							group.append($('<option></option>').attr('value', theme.id).text(theme.name));
+						});
+						if (group.children().length > 0) {
+							$('#themeselector optgroup[data-generated="user-themes"]').remove();
+							$('#themeselector').append(group);
+						}
+					}
+				})
+				.fail(function(xhr) {
+					showThemeError(themeSelector.attr("data-theme-load-error"), xhr.responseJSON && xhr.responseJSON.notified);
+				})
+				.always(function() {
+					setCurrentThemeSelection();
+				});
 
 			$("#themeselector").bind("change", function() {
 				var val = $(this).val();
 				console.log("Theme", val);
-				$.post("/admin/system/ajax/ajax-config-handler.cgi",
-					{
-						action: "changetheme",
-						value: val
-					}, function() {
-						location.reload();
+				$.ajax({
+					url: "/admin/system/ajax/ajax-config-handler.cgi",
+					type: "POST",
+					headers: { "X-LoxBerry-Studio": "1" },
+					data: { action: "changetheme", value: val }
+				})
+					.done(function(data) {
+						if (data && Number(data.error) === 0) {
+							if (data.warning) {
+								$.when(showThemeError(data.message, data.notified)).always(function() { location.reload(); });
+								return;
+							}
+							location.reload();
+							return;
+						}
+						$("#themeselector").val(currentTheme);
+						showThemeError(themeSelector.attr("data-theme-change-error"), data && data.notified);
+					})
+					.fail(function(xhr) {
+						$("#themeselector").val(currentTheme);
+						showThemeError(themeSelector.attr("data-theme-change-error"), xhr.responseJSON && xhr.responseJSON.notified);
 					});
 			});
 		});

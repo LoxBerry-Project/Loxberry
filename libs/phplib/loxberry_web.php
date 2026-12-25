@@ -1,14 +1,171 @@
 <?php
+// Version: 3.0.0.12 - Public theme API matching LoxBerry::Theme.
 
 require_once "loxberry_system.php";
 
 class LBWeb
 {
-	public static $LBWEBVERSION = "3.0.0.3";
+	public static $LBWEBVERSION = "3.0.0.12";
+	// Keep names and versions aligned with %CORE_THEMES in LoxBerry::Theme.
+	private const CORE_THEMES = array(
+		'classic-lb' => 'Classic LoxBerry',
+		'clean-admin' => 'Clean Admin (Alpha)',
+		'glass' => 'Glassmorphism (Alpha)',
+		'soft-rounded' => 'Soft & Rounded (Alpha)',
+	);
 	
 	public static $lbpluginpage = "/admin/system/index.cgi";
 	public static $lbsystempage = "/admin/system/index.cgi?form=system";
 		
+	private static function assetVersion($path)
+	{
+		clearstatcache(true, $path);
+		$stat = @stat($path);
+		return $stat !== false ? $stat['mtime'] . '-' . $stat['size'] : '0';
+	}
+
+	private static function assetUrl($url, $filepath)
+	{
+		if (!is_file($filepath)) {
+			return $url;
+		}
+		$hash = @hash_file('sha256', $filepath);
+		if (!$hash) {
+			return $url;
+		}
+		$version = substr($hash, 0, 12);
+		return $url . (strpos($url, '?') === false ? '?' : '&') . 'v=' . $version;
+	}
+
+	private static function themeInfo($id)
+	{
+		if (!is_string($id) || !preg_match('/\A[a-z0-9][a-z0-9-]{0,63}\z/', $id)) {
+			return null;
+		}
+
+		// Reserved core IDs resolve directly to shipped CSS without JSON metadata.
+		if (isset(self::CORE_THEMES[$id])) {
+			$css = LBSHTMLDIR . "/css/themes/theme-$id.css";
+			return is_file($css) ? array('id' => $id, 'scope' => 'core', 'css' => $css,
+				'name' => self::CORE_THEMES[$id], 'version' => '1.0.0', 'show_in_myloxberry' => true,
+				'selectable' => true, 'url' => self::assetUrl("/system/css/themes/theme-$id.css", $css)) : null;
+		}
+		$stem = $id;
+		if (preg_match('/\Auser-(classic-mac|horror|liquid-glass)\z/', $id, $match)
+				&& is_file(LBSCONFIGDIR . "/themes/$match[1].json")
+				&& is_file(LBSDATADIR . "/themes/theme-$match[1].css")) {
+			$stem = $match[1];
+		}
+		$config = LBSCONFIGDIR . "/themes/$stem.json";
+		$css = LBSDATADIR . "/themes/theme-$stem.css";
+		if (!is_file($config) || !is_file($css)) {
+			return null;
+		}
+		$raw = @file_get_contents($config);
+		$meta = $raw !== false ? json_decode($raw) : null;
+		if (!is_object($meta) || !isset($meta->id) || !is_scalar($meta->id) || is_bool($meta->id) || (string)$meta->id !== $id
+				|| (isset($meta->type) && $meta->type !== 'user')
+				|| (isset($meta->selectable) && !is_scalar($meta->selectable))
+				|| (isset($meta->name) && (!is_scalar($meta->name) || is_bool($meta->name)))) {
+			return null;
+		}
+		// An explicit null disables selection, just like an undefined Perl value.
+		$selectable = !property_exists($meta, 'selectable') || (bool)$meta->selectable;
+		// Same visibility rules as Perl: Horror is Studio-only, Classic Mac opt-in.
+		$visible = !property_exists($meta, 'show_in_myloxberry') || (bool)$meta->show_in_myloxberry;
+		if ($id === 'user-horror'
+				|| ($id === 'user-classic-mac' && !isset($meta->show_in_myloxberry))) {
+			$visible = false;
+		}
+		return array('id' => $id, 'scope' => 'user', 'css' => $css,
+			'name' => isset($meta->name) && (string)$meta->name !== '' ? (string)$meta->name : $id,
+			'version' => isset($meta->version) && is_scalar($meta->version) ? (string)$meta->version : null,
+			'show_in_myloxberry' => $visible,
+			'selectable' => $selectable,
+			'url' => self::assetUrl("/admin/system/themes/theme-file.cgi/theme-$stem.css", $css));
+	}
+
+	private static function normalizeTheme($id)
+	{
+		$legacy = array('classic' => 'classic-lb', 'modern' => 'soft-rounded', 'dark' => 'glass');
+		if (is_string($id)) {
+			$id = $legacy[$id] ?? $id;
+		}
+		$theme = self::themeInfo($id);
+		if ($theme && $theme['selectable']) {
+			return $theme;
+		}
+		// Keep this recovery order aligned with LoxBerry::Theme::normalize_theme.
+		foreach (array('soft-rounded', 'classic-lb', 'clean-admin', 'glass') as $fallbackId) {
+			$fallback = self::themeInfo($fallbackId);
+			if ($fallback && $fallback['selectable']) {
+				return $fallback;
+			}
+		}
+		return null;
+	}
+
+	///////////////////////////////////////////////////////////////////
+	// Public theme API (counterpart of LoxBerry::Theme)
+	///////////////////////////////////////////////////////////////////
+	private static function publicTheme($theme)
+	{
+		if (!$theme) {
+			return null;
+		}
+		return array(
+			'id' => $theme['id'],
+			'name' => $theme['name'],
+			'type' => $theme['scope'],
+			'version' => $theme['version'],
+			'selectable' => $theme['selectable'],
+			'show_in_myloxberry' => $theme['show_in_myloxberry'],
+			'css_path' => $theme['css'],
+			'css_url' => $theme['url'],
+		);
+	}
+
+	// Returns one registered theme, or null.
+	public static function get_theme($id)
+	{
+		return self::publicTheme(self::themeInfo($id));
+	}
+
+	// The configured theme after validation and fallback. Public pages may
+	// still render classic-lb instead, because user CSS requires a login.
+	public static function current_theme()
+	{
+		LBSystem::read_generaljson();
+		global $cfg;
+		$configured = $cfg->Base->Theme ?? 'soft-rounded';
+		return self::publicTheme(self::normalizeTheme($configured));
+	}
+
+	// All registered themes, core first, then sorted by name.
+	public static function list_themes()
+	{
+		$ids = array_keys(self::CORE_THEMES);
+		$packaged = array('classic-mac', 'horror', 'liquid-glass');
+		$files = glob(LBSCONFIGDIR . '/themes/*.json');
+		foreach ($files ? $files : array() as $file) {
+			$stem = basename($file, '.json');
+			$ids[] = in_array($stem, $packaged, true) ? "user-$stem" : $stem;
+		}
+		$themes = array();
+		foreach (array_unique($ids) as $id) {
+			$theme = self::get_theme($id);
+			if ($theme) {
+				$themes[] = $theme;
+			}
+		}
+		usort($themes, function ($a, $b) {
+			return strcmp($a['type'], $b['type'])
+				?: strcmp(strtolower($a['name']), strtolower($b['name']))
+				?: strcmp($a['id'], $b['id']);
+		});
+		return $themes;
+	}
+
 	///////////////////////////////////////////////////////////////////
 	// prints the head
 	///////////////////////////////////////////////////////////////////
@@ -57,19 +214,30 @@ class LBWeb
 		$headobj->param('IS_CORE_PAGE', $is_plugin ? 0 : 1);
 		$headobj->param('LOAD_JQM',     ($is_plugin && !$nojqm) ? 1 : 0);
 
-		// Theme support — read Base.Theme from general.json (mirrors Web.pm logic)
+		// Theme support — dynamic core/user registry, no hard-coded whitelist.
 		LBSystem::read_generaljson();
 		global $cfg;
-		$theme = isset($cfg->Base->Theme) ? $cfg->Base->Theme : 'soft-rounded';
-		$_theme_map = array('classic' => 'classic-lb', 'modern' => 'soft-rounded', 'dark' => 'glass');
-		if (isset($_theme_map[$theme])) {
-			$theme = $_theme_map[$theme];
+		$configuredTheme = $cfg->Base->Theme ?? 'soft-rounded';
+		$theme = self::normalizeTheme($configuredTheme);
+		$protectedPath = preg_match('~\A/(?:admin|auth)/~', $_SERVER['SCRIPT_NAME'] ?? '');
+		if (!$protectedPath && $theme && $theme['scope'] !== 'core') {
+			$theme = self::themeInfo('classic-lb');
 		}
-		if (!preg_match('/^(soft-rounded|clean-admin|glass|classic-lb)$/', $theme)) {
-			$theme = 'soft-rounded';
+		if (!$theme) {
+			$theme = array('id' => 'classic-lb', 'url' => '');
 		}
-		$headobj->param('THEME_CLASS', "theme-$theme");
-		$headobj->param('THEME_FILE', "theme-$theme.css");
+		$headobj->param('THEME_CLASS', 'theme-' . $theme['id']);
+		$headobj->param('THEME_URL', $theme['url']);
+		$headobj->paramArray(array(
+			'LOXBERRY_CSS_VERSION' => self::assetVersion(LBSHTMLDIR . "/scripts/jquery/themes/main/loxberry.css"),
+			'JQM_ICONS_CSS_VERSION' => self::assetVersion(LBSHTMLDIR . "/scripts/jquery/themes/main/jquery.mobile.icons.min.css"),
+			'JQM_STRUCTURE_CSS_VERSION' => self::assetVersion(LBSHTMLDIR . "/scripts/jquery/jquery.mobile.structure-1.4.5.min.css"),
+			'DESIGN_TOKENS_VERSION' => self::assetVersion(LBSHTMLDIR . "/css/design-tokens.css"),
+			'MAIN_CSS_VERSION' => self::assetVersion(LBSHTMLDIR . "/css/main.css"),
+			'COMPONENTS_VERSION' => self::assetVersion(LBSHTMLDIR . "/css/components.css"),
+			'PRIMEICONS_VERSION' => self::assetVersion(LBSHTMLDIR . "/css/primeicons.css"),
+			'TABLE_SORT_VERSION' => self::assetVersion(LBSHTMLDIR . "/scripts/lb-table-sort.js"),
+		));
 
 		LBSystem::readlanguage($headobj, "language.ini", True);
 		return $headobj->outputString();
@@ -744,6 +912,11 @@ class LBTemplate
 			$this->template
 		);
 		foreach ($values as $tmplvar => $value) {
+			$escapedTag = "<TMPL_VAR $tmplvar ESCAPE=HTML>";
+			if (strpos($this->template, $escapedTag) !== false) {
+				$escapedValue = htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+				$this->template = str_replace($escapedTag, $escapedValue, $this->template);
+			}
 			$this->template = str_replace("<TMPL_VAR $tmplvar>", $value, $this->template);
 		}
 	}
