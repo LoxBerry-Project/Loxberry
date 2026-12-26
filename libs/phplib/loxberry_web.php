@@ -234,6 +234,11 @@ EOT;
 		global $lbpplugindir;
 		global $lbptemplatedir;
 		
+		// The page has no help: the caller shows the default text
+		if (empty($helptemplate)) {
+			return null;
+		}
+		
 		if(!empty($lbptemplatedir)) {
 			$templatedir = $lbptemplatedir;
 			$syslang = False;
