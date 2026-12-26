@@ -415,9 +415,11 @@ function save()
 	$consoleenabled_req = (isset($_POST['consoleenabled']) && $_POST['consoleenabled'] === "enabled");
 
 	// uart must be enabled if either serial interface OR serial console is requested
-	// The boot files are only written if something has changed
+	// The boot files are only written if something has changed. The console can be
+	// set without enable_uart, saving the page must not switch it on then.
+	$serial_changed = $serialenabled_req != $serialstatus || $consoleenabled_req != $consolestatus;
 	$uart_req = $serialenabled_req || $consoleenabled_req;
-	if (isset($_POST['serial']) && $uart_req != $serialstatus) {
+	if (isset($_POST['serial']) && $serial_changed && $uart_req != $serialstatus) {
 		reboot_required($SL['SERVICES.HINT_REBOOT']);
 		exec("sudo ".LBHOMEDIR."/sbin/setserial ".($uart_req ? "en_uart" : "dis_uart"));
 	}
