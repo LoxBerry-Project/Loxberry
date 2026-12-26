@@ -276,6 +276,10 @@ sub install {
 	$logfile = "/tmp/$tempfile.log";
 	$statusfile = "/tmp/$tempfile.status";
 
+	# Started from the WebUI, the logfile exists already and belongs to loxberry.
+	# root cannot append to it in /tmp (fs.protected_regular), so take it over.
+	chown 0, 0, $logfile if ($< == 0 && -f $logfile && !-l $logfile);
+
 	# Create Logfile with lib to have it in database
 	$log = LoxBerry::Log->new(
 		package => 'Plugin Installation',
