@@ -27,6 +27,7 @@ import time as _time
 import urllib.parse
 
 from . import system
+from .system.core import _split_url_credentials
 
 __version__ = "3.0.0.1"
 
@@ -50,12 +51,13 @@ def mshttp_call(msnr, command):
     ms = _ms(msnr)
     if ms is None:
         return (None, 601, None)
-    url = ms["FullURI"] + command
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(url, timeout=1, verify=False)
+        resp = requests.get(url, auth=auth, timeout=1, verify=False)
     except Exception:
         return (None, None, None)
     if resp.status_code < 200 or resp.status_code >= 300:
@@ -75,12 +77,13 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
         info.update(code=601, error=1,
                     message="Miniserver %s not found or configuration not finished" % msnr)
         return (None, info)
-    url = ms["FullURI"] + command
+    url, auth = _split_url_credentials(ms["FullURI"])
+    url += command
     try:
         import requests
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(url, timeout=timeout, verify=bool(ssl_verify_mode))
+        resp = requests.get(url, auth=auth, timeout=timeout, verify=bool(ssl_verify_mode))
     except Exception as exc:
         info.update(code=None, error=1, message="Request failed: %s" % exc)
         return (None, info)
