@@ -2000,7 +2000,11 @@ sub getTextFiles
 	{
 		$counter++;
 		my $bin_text = `file -b "$_"`;
-		push @textfiles, "$_" if ( index( "$bin_text", 'text' ) != -1 );
+		# Not every text file is called "text" by file(1): INI-style files with
+		# CRLF line endings, and from file 5.47 (Debian 14) also systemd units
+		# and SVG images (#1681)
+		push @textfiles, "$_"
+			if ( $bin_text =~ /text|Generic INItialization configuration|SVG Scalable Vector Graphics/ );
 		if( $counter%20 == 0 )
 		{
 			LOGINF "  " . scalar @textfiles . " textfiles found out of $counter files scanned...";
