@@ -48,6 +48,24 @@ if ( system("systemctl is-active --quiet apache2.service") != 0 ) {
 }
 
 # ---------------------------------------------------------------------------
+# Network shares: additional mount options per server (#1609)
+#
+# auto.smb reads the options from system/samba/mountoptions/<server>. system/
+# is excluded from rsync, so the file is copied explicitly. Until now the
+# options could only be changed in auto.smb itself, so a changed file is kept.
+# ---------------------------------------------------------------------------
+LOGINF "Installing the new autofs script for network shares...";
+my $autosmb = "$lbhomedir/system/autofs/auto.smb";
+if ( -e $autosmb && system( "cmp", "-s", $autosmb, "$updatedir/system/autofs/auto.smb" ) != 0 ) {
+	execute( command => "cp -p $autosmb $autosmb.backup", log => $log );
+	LOGINF "The previous file is kept as $autosmb.backup. If you added mount options to it, please set them in the web interface (Network Shares).";
+}
+copy_to_loxberry( '/system/autofs/auto.smb', 'loxberry' );
+execute( command => "chmod 0755 $autosmb", log => $log );
+execute( command => "mkdir -p $lbhomedir/system/samba/mountoptions", log => $log );
+execute( command => "chown loxberry:loxberry $lbhomedir/system/samba/mountoptions", log => $log );
+
+# ---------------------------------------------------------------------------
 # Apache status pages readable through the Remote Support tunnel (#1651)
 #
 # Same cause as the password bypass fixed in 4.0.1.7.1: "Require local" also
