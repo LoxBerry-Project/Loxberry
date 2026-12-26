@@ -9,6 +9,7 @@ Usage: python3 libs/pythonlib/testing/test_json_lock.py
 
 import fcntl
 import os
+import resource
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,19 @@ check("open waited for locktimeout", 0.2 < time.monotonic() - start < 5, True)
 check("nothing is written after that", j.write(), None)
 holder.close()
 check("file is unchanged", get(), '{\n   "a": 3\n}\n')
+
+# Disk full (here: a limit for the file size): no exception, and no lock is left
+limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+resource.setrlimit(resource.RLIMIT_FSIZE, (10, limit[1]))
+try:
+    with LoxBerryJSON() as j:
+        j.open(filename=FILE, lockexclusive=True)["a"] = "x" * 100
+        result = j.write()
+except OSError as exc:
+    result = exc
+resource.setrlimit(resource.RLIMIT_FSIZE, limit)
+check("disk full: write returns None", result, None)
+check("disk full: not locked afterwards", is_locked(), False)
 
 # Damaged file: exception as before, and no lock is left
 put("{damaged")

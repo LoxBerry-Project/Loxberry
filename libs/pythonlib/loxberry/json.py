@@ -129,9 +129,12 @@ class LoxBerryJSON(object):
 
     def close(self):
         """Release the lock of lockexclusive. Does not write."""
-        if self._lockfh is not None:
-            self._lockfh.close()
-            self._lockfh = None
+        fh, self._lockfh = self._lockfh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass    # disk full: write() has already returned None
 
     def write(self):
         if self.readonly:
