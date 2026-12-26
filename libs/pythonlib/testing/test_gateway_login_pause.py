@@ -226,6 +226,25 @@ async def main():
 	check("UDP does not wait for the HTTP login", (len(sent), udp), (1, ["a", "b"]))
 	await after(60)
 	check("UDP is not sent twice", udp, ["a", "b"])
+	await values(("a", "2"))
+	await values(("a", "2"))
+	answer["*"] = 200
+	sent.clear()
+	await after(120)
+	check("with UDP: HTTP gets the latest values after the pause",
+	      (sorted(sent), udp), ([("a", "2"), ("b", "1")], ["a", "b", "a"]))
+
+	for status in (503, None):
+		setup(401)
+		await values(("a", "1"), ("b", "1"), ("c", "1"))
+		answer["*"] = status
+		sent.clear()
+		await after(60)
+		check(f"Miniserver restarts ({status}): one try, the values keep waiting", len(sent), 1)
+		answer["*"] = 200
+		sent.clear()
+		await after(60)
+		check(f"Miniserver restarts ({status}): all values arrive", len(sent), 3)
 
 	setup(200)
 	answer["locked"] = 403
@@ -240,6 +259,19 @@ async def main():
 	await values(("free", "1"))
 	check("nor when it is sent alone many times", sent[-1], ("free", "1"))
 
+	setup(200)
+	await values(("free", "1"))
+	answer.update({f"locked{i}": 403 for i in range(8)})
+	await values(*[(f"locked{i}", "1") for i in range(8)])
+	await values(("free", "2"))
+	check("many inputs without rights do not pause one that works", sent[-1], ("free", "2"))
+	setup(200)
+	await values(*many)
+	answer["*"] = 403
+	sent.clear()
+	await values(*[(vi, "2") for vi, _ in many])
+	check("403 for inputs that worked before: pause after 5", len(sent), 5)
+
 	setup(403)
 	await values(*many)
 	check("403 for all: pause after 5 different inputs", len(sent), 5)
@@ -251,6 +283,42 @@ async def main():
 	check("after a 401 a single 403 pauses again", sent[-1], ("locked", "1"))
 	await after(120)
 	check("but the next try uses another input", ("free", "1") in sent, True)
+
+	setup(401)
+	sends = [("door", "door", "open", ["1"], True, False)]
+	gw._ms_queues["1"].put_nowait({"type": "sends", "sends": sends,
+	                               "seqs": {"door": gw._next_seq()}})
+	await drain()
+	answer["*"] = 200
+	clock[0] += 60
+	gw._ms_queues["1"].put_nowait({"type": "sends", "seqs": {"door": gw._next_seq()},
+	                               "sends": [("door", "door", "close", ["1"], True, False)]})
+	await drain()
+	await after(1)
+	check("a waiting value never follows a newer one", sent[-1], ("door", "close"))
+
+	for use_udp in (False, True):
+		# The newer value is already in the queue when the waiting one is put there.
+		setup(401, use_udp=use_udp)
+		noncached = not use_udp
+		for value in ("open", "close"):
+			gw._latest_seq[("1", "door")] = seq = gw._next_seq()
+			gw._ms_queues["1"].put_nowait({"type": "sends", "seqs": {"door": seq},
+			                               "sends": [("door", "door", value, ["1"], noncached, False)]})
+			if value == "open":
+				await drain()
+				answer["*"] = 200
+				clock[0] += 60
+		gw.fw_flush_deferred(clock[0])
+		await drain()
+		check(f"nor one that is still in the queue (UDP {use_udp})", sent[-1], ("door", "close"))
+
+	setup(401)
+	await values(("broken", "1"), ("free", "1"))
+	answer.update({"broken": 500, "*": 200})
+	await after(60)
+	await after(60)
+	check("one input that always fails does not hold back the others", ("free", "1") in sent, True)
 
 	setup(429)
 	await values(*many)

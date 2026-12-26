@@ -756,7 +756,8 @@ async def _process_mqtt(item: dict, status_event: asyncio.Event) -> None:
 # Miniserver, one value tries again after 1, 2, 4, 8 and then every 15 min. New
 # credentials in general.json, 'reconnect' and a resend by hand end the pause.
 # A single 403 may only mean that the user has no rights to one input. It
-# pauses only after a 401 or when several inputs in a row are refused.
+# pauses only after a 401 or when several inputs in a row are refused. Once the
+# Miniserver has accepted values, only inputs that worked before count for that.
 
 FW_BUDGET_MAX          = 3       # 404s the gateway may cause in a row
 FW_BUDGET_REFILL_S     = 20.0    # one more 404 allowed every 20 s (decay is 1 per ~7 s)
@@ -978,6 +979,10 @@ def _login_accepted(ms_id: str) -> None:
 def _login_refused(ms_id: str, vi: str, status: int, now: float) -> None:
     """HTTP 401/403: pause all HTTP to this miniserver, or only note the VI."""
     g = _guard(ms_id)
+    if (status == 403 and not g.login_fails
+            and (g.vis.get(vi) or {}).get("state") != "ok"
+            and any(st.get("state") == "ok" for st in g.vis.values())):
+        return   # others work and this one never did: no rights, not locked out
     g.refused.add(vi)
     if status == 403 and not g.login_fails and len(g.refused) < FW_REFUSED_RUN:
         return
@@ -1043,6 +1048,12 @@ def http_outcome(ms_id: str, vi: str, ok: bool, status: "int | None",
         _notify_add("429", ms_id, f"{ra:.0f}")
     elif status in (401, 403):
         _login_refused(ms_id, vi, status, now)
+    elif g.login_fails and not ok and status != 404:
+        # No answer or 5xx, e.g. the Miniserver restarts with the corrected
+        # password: the login is still open, so the values keep waiting. The next
+        # try uses another VI, in case only this one cannot be answered.
+        g.refused.add(vi)
+        g.login_pause_until = now + FW_LOGIN_PAUSE_S
     if status is not None and status != 429 and lat_ms is not None:
         verdict = g.observe_latency(lat_ms)
         if verdict == "brake_on":
@@ -1329,6 +1340,8 @@ def fw_flush_deferred(now: float) -> None:
             if not known_ok and not probe_ok:
                 continue
             del g.deferred[vi]
+            if seq is not None and not tup[5] and seq < _latest_seq.get((ms_id, vi), seq):
+                continue   # a newer value is in the queue, it must stay the last one
             if seq is None:
                 forced.append(tup)
             else:
@@ -1505,6 +1518,10 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             _stat_coalesced += 1
             LOGDEB(f"Newer value queued (skip): {vi_name} = {value} → MS{ms_id}")
             continue
+        # HTTP part that waited for the login: a newer value was processed meanwhile.
+        if udp_name is None and (_cache.get(vi_name) or {}).get("value") != str(value):
+            LOGDEB(f"Newer value sent (skip): {vi_name} = {value} → MS{ms_id}")
+            continue
         # Dedup is checked here (at send time, not dispatch time) so a queue
         # backlog cannot make the decision against a stale cache state.
         if not force and not should_send_ms(_cache.get(vi_name), ms_id, value, noncached):
@@ -1515,7 +1532,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             LOGWARN(f"Miniserver {ms_id} not in config")
             return
 
-        udp_out = _use_udp and bool(ms.get("ipaddress"))
+        # udp_name None: only the HTTP part is still due (see http_only below)
+        udp_out = _use_udp and bool(ms.get("ipaddress")) and udp_name is not None
         send_dt = datetime.now()
 
         # The newest value always goes into the cache - a deferred or skipped
@@ -1523,7 +1541,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         entry = _cache.setdefault(vi_name, make_cache_entry(value, ms_list))
         entry["value"]              = str(value)
         entry["miniservers"]        = list(ms_list)
-        entry["udp_name"]           = udp_name
+        if udp_name is not None:
+            entry["udp_name"]       = udp_name
         entry["last_updated"]       = send_dt.isoformat(timespec="seconds")
         entry["last_updated_epoch"] = int(send_dt.timestamp())
         pm = entry.setdefault("per_ms", {}).setdefault(str(ms_id), make_per_ms_entry(None))
@@ -1531,6 +1550,9 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         # Firewall guard: send, skip (VI missing) or defer (budget/pause). Decided
         # after the cache entry exists, so a missing state shows in the WebUI.
         http_action = http_decision(ms_id, vi_name, time.monotonic()) if _use_http else "none"
+        # HTTP waits for the login while UDP goes out now. Without sequence number:
+        # the UDP delivery must not make the dedup drop the HTTP part.
+        http_only = ((vi_name, None, value, ms_list, noncached, False), None, 0.0)
         login_paused = http_action == "defer" and time.monotonic() < g.login_pause_until
         if login_paused:
             pm["http"] = make_http_result(False, g.login_status)   # shown in the WebUI
@@ -1538,6 +1560,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             # late, and UDP does not wait for the HTTP login.
             if resetaftersend or udp_out:
                 http_action = "skip"
+                if not resetaftersend:
+                    g.deferred[vi_name] = http_only
         if http_action in ("skip", "defer"):
             status_event.set()
 
@@ -1563,6 +1587,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         delivered = False
 
         if http_action == "send":
+            if not resetaftersend:
+                g.deferred.pop(vi_name, None)   # this value is newer than a waiting one
             t0 = loop.time()
             ok, http_status = await send_http(session, ms, vi_name, value)
             http_outcome(ms_id, vi_name, ok, http_status,
@@ -1571,12 +1597,14 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             status_event.set()
             if not ok:
                 _stat_failed += 1
-            if http_status == 429 or (http_status in (401, 403) and not resetaftersend
-                                      and not udp_out and g.paused(time.monotonic())):
+            if http_status == 429 or (not ok and not resetaftersend
+                                      and g.paused(time.monotonic())):
                 # Not delivered: send again after the pause.
-                g.deferred[vi_name] = (tup, seq, received_at)
-                await asyncio.sleep(0.01)
-                continue
+                if http_status == 429 or not udp_out:
+                    g.deferred[vi_name] = (tup, seq, received_at)
+                    await asyncio.sleep(0.01)
+                    continue
+                g.deferred[vi_name] = http_only
             if ok:
                 delivered = True
                 _sent_since_summary += 1
