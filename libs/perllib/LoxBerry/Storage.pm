@@ -24,7 +24,7 @@ our $DEBUG;
 ##################################################################
 
 # Variables only valid in this module
-my @netshares;
+my %netshares;	# Cached lists: all shares (0), writable shares only (1)
 my $netshares_delcache;
 my @usbstorages;
 
@@ -43,9 +43,12 @@ sub get_netshares
 {
 	my ($readwriteonly, $forcereload) = @_;
 	
-	if (@netshares && !$forcereload && !$netshares_delcache) {
+	my $cachekey = $readwriteonly ? 1 : 0;
+	%netshares = () if ($forcereload);
+	
+	if ($netshares{$cachekey} && @{$netshares{$cachekey}} && !$netshares_delcache) {
 		print STDERR "get_netshares: Returning cached version of netshares\n" if ($DEBUG);
-		return @netshares;
+		return @{$netshares{$cachekey}};
 	} else {
 		print STDERR "get_netshares: Re-reading netshares\n" if ($DEBUG);
 	}
@@ -57,7 +60,7 @@ sub get_netshares
 	}
 	my @sharetypes = readdir($fh1);
 	closedir($fh1);
-	@netshares = ();
+	my @netshares = ();
 	my $netsharecount = 0;
 	
 	foreach (@sharetypes){
@@ -137,6 +140,7 @@ sub get_netshares
 		}
 	}
 
+	$netshares{$cachekey} = \@netshares;
 	return @netshares;
 
 }
