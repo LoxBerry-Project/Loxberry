@@ -465,9 +465,10 @@ sub parse_interfaces_file {
 			$current_iface = $iface;
 			$current_proto = $proto;
 			$net{interface} //= $iface;
+			# interfaces file uses 'static'; CGI uses 'manual'
+			$type = 'manual' if ($type eq 'static');
 			if ($proto eq 'inet') {
-				# interfaces file uses 'static'; CGI uses 'manual'
-				$net{ipv4}{type} = ($type eq 'static') ? 'manual' : $type;
+				$net{ipv4}{type} = $type;
 			} else {
 				$net{ipv6}{type} = $type;
 			}
@@ -479,7 +480,12 @@ sub parse_interfaces_file {
 		# Interface option lines
 		if ($line =~ /^address\s+(\S+)$/) {
 			if    ($current_proto eq 'inet')  { $net{ipv4}{ipaddress} = $1; }
-			elsif ($current_proto eq 'inet6') { $net{ipv6}{ipaddress} = $1; }
+			elsif ($current_proto eq 'inet6') {
+				# The prefix length is part of the address: 2001:db8::10/64
+				my ($ip, $prefixlength) = split(/\//, $1, 2);
+				$net{ipv6}{ipaddress} = $ip;
+				$net{ipv6}{mask} = $prefixlength if (defined $prefixlength);
+			}
 		}
 		elsif ($line =~ /^netmask\s+(\S+)$/) {
 			if    ($current_proto eq 'inet')  { $net{ipv4}{mask} = $1; }
@@ -491,6 +497,9 @@ sub parse_interfaces_file {
 		elsif ($line =~ /^dns-nameservers\s+(.+)$/) {
 			if    ($current_proto eq 'inet')  { $net{ipv4}{dns} = $1; }
 			elsif ($current_proto eq 'inet6') { $net{ipv6}{dns} = $1; }
+		}
+		elsif ($line =~ /^privext\s+(\d+)$/) {
+			$net{ipv6}{privacyext} = ($1 > 0) ? 'ON' : 'OFF' if ($current_proto eq 'inet6');
 		}
 		elsif ($line =~ /^wpa-ssid\s+(.+)$/) {
 			$net{ssid} = $1;
