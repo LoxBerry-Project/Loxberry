@@ -201,6 +201,22 @@ if ( $gwversion ne '2' ) {
 }
 
 # ---------------------------------------------------------------------------
+# Make the cron jobs mqttfinderwatchdog and 03-healthcheck executable
+#
+# Both files were stored in the repository without the executable bit. Boxes
+# installed with 4.0.0.12 or later therefore never ran the MQTT Finder watchdog,
+# and the healthcheck after a reboot is missing on fresh installations as well.
+# system/ is excluded from rsync, so the bit has to be set here. This must run
+# before the finder is stopped below: the watchdog starts it again.
+# ---------------------------------------------------------------------------
+LOGINF "Making the MQTT Finder watchdog and the healthcheck after reboot executable...";
+foreach my $cronjob ( 'cron.01min/mqttfinderwatchdog', 'cron.reboot/03-healthcheck' ) {
+	my $file = "$lbhomedir/system/cron/$cronjob";
+	next if ( !-e $file );
+	execute( command => "chmod +x $file", log => $log );
+}
+
+# ---------------------------------------------------------------------------
 # Restart MQTT Finder
 #
 # rsync replaced sbin/mqttfinder.pl, but the running finder keeps the old code
