@@ -162,6 +162,18 @@ def other_types():
     check("types: undecodable character", "\\udce4" in content("types"), True)
 
 
+def without_file():
+    for nosession in (False, True):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            log = LBLog(name="nofile", nofile=True, stderr=True, loglevel=7, nosession=nosession)
+            log.LOGSTART("start")
+            log.INF("one")
+            log.LOGEND("end")
+        check("nofile, nosession=%s: line is on stderr" % nosession,
+              "<INFO> one" in err.getvalue(), True)
+
+
 def file_not_writable():
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
@@ -201,7 +213,7 @@ def database_damaged():
 
 
 for func in (threads, continue_session, dbkey_keeps_file, nosession, without_logend,
-             other_types, file_not_writable, database_locked, database_damaged):
+             other_types, without_file, file_not_writable, database_locked, database_damaged):
     case(func)
 
 shutil.rmtree(HOME, ignore_errors=True)

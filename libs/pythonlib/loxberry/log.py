@@ -359,9 +359,11 @@ class LBLog(object):
             self._logstart(str(s))
 
     def _logstart(self, s):
+        # With nofile there may be no filename at all
+        file_exists = bool(self.filename) and os.path.exists(self.filename)
         if not system.is_enabled(self.nosession):
             try:
-                self.LOGSTARTBYTE = os.path.getsize(self.filename) if os.path.exists(self.filename) else 0
+                self.LOGSTARTBYTE = os.path.getsize(self.filename) if file_exists else 0
             except OSError:
                 self.LOGSTARTBYTE = 0
             self.write(-2, "=" * 80)
@@ -381,7 +383,7 @@ class LBLog(object):
             self.PLUGINTITLE = plugin.get("PLUGINDB_TITLE")
             self._isplugin = 1
 
-        if not system.is_enabled(self.nosession) or not os.path.exists(self.filename):
+        if not system.is_enabled(self.nosession) or not file_exists:
             self.write(-1, "<INFO> LoxBerry Version %s %s" % (system.lbversion(), is_file_str))
             if plugin:
                 self.write(-1, "<INFO> %s Version %s" % (
