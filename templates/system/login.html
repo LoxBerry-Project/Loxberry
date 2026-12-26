@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="<TMPL_VAR LANG ESCAPE=HTML>">
+<head>
+	<title><TMPL_VAR COMMON.LOXBERRY_MAIN_TITLE>: <TMPL_VAR LOGIN.TITLE></title>
+	<meta http-equiv="content-type" content="text/html; charset=utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta name="theme-color" content="#6dac20">
+	<meta name="robots" content="noindex">
+	<link rel="stylesheet" href="/system/css/design-tokens.css?v=25" />
+	<link rel="stylesheet" href="/system/css/<TMPL_VAR THEME_FILE>?v=25" />
+	<link rel="shortcut icon" href="/system/images/favicon.ico" />
+	<style>
+		html, body { height: 100%; margin: 0; }
+		body.lb-login {
+			display: flex; align-items: center; justify-content: center;
+			background: var(--lb-bg, #f7f7f7); color: var(--lb-text, #171717);
+			font-family: var(--lb-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+			font-size: 15px; padding: 16px; box-sizing: border-box;
+		}
+		.lb-login-card {
+			width: 100%; max-width: 360px; box-sizing: border-box; padding: 28px 24px;
+			background: var(--lb-card-bg, #fff); border: 1px solid var(--lb-border-color, #e5e5e5);
+			border-radius: var(--lb-radius-lg, 12px);
+		}
+		.lb-login-brand { text-align: center; margin-bottom: 20px; }
+		.lb-login-brand h1 { margin: 0; line-height: 0; }
+		.lb-login-brand img { max-width: 200px; max-height: 64px; }
+		.lb-login-brand p { font-size: 13px; margin: 8px 0 0; color: var(--lb-text-muted, #737373); }
+		.lb-login-card label { display: block; font-size: 13px; margin: 14px 0 4px; color: var(--lb-text-secondary, #404040); }
+		.lb-login-card input[type=text], .lb-login-card input[type=password] {
+			width: 100%; box-sizing: border-box; height: 40px; padding: 0 10px; font-size: 15px;
+			color: var(--lb-input-text, #171717); background: var(--lb-input-bg, #fff);
+			border: 1px solid var(--lb-input-border, #d4d4d4); border-radius: var(--lb-radius, 8px);
+		}
+		.lb-login-card input:focus { outline: 2px solid var(--lb-primary, #6dac20); outline-offset: 1px; }
+		.lb-login-pass { display: flex; gap: 8px; }
+		.lb-login-pass input { flex: 1; min-width: 0; }
+		.lb-login-show {
+			flex: none; height: 40px; padding: 0 10px; font-size: 13px; cursor: pointer;
+			color: var(--lb-text-secondary, #404040); background: transparent;
+			border: 1px solid var(--lb-input-border, #d4d4d4); border-radius: var(--lb-radius, 8px);
+		}
+		.lb-login-submit {
+			width: 100%; height: 42px; margin-top: 20px; font-size: 15px; font-weight: 600; cursor: pointer;
+			color: var(--lb-btn-primary-text, #fff); background: var(--lb-btn-primary-bg, #6dac20);
+			border: 1px solid var(--lb-btn-primary-border, #5a9418); border-radius: var(--lb-radius, 8px);
+		}
+		.lb-login-msg { font-size: 14px; margin: 0 0 4px; padding: 8px 10px; border-radius: var(--lb-radius, 8px); }
+		.lb-login-msg-error { color: #7f1d1d; background: #fee2e2; }
+		.lb-login-msg-info { color: #1f3d07; background: #e8f3d9; }
+	</style>
+</head>
+<body class="lb-login <TMPL_VAR THEME_CLASS>">
+	<main class="lb-login-card">
+		<div class="lb-login-brand">
+			<h1><img src="/system/images/Logo_green_transparent.png" alt="LoxBerry"></h1>
+			<TMPL_IF LBNAME><p><TMPL_VAR LBNAME ESCAPE=HTML></p></TMPL_IF>
+		</div>
+
+		<TMPL_IF FAILED><p class="lb-login-msg lb-login-msg-error" role="alert"><TMPL_VAR LOGIN.ERR_FAILED></p></TMPL_IF>
+		<TMPL_IF LOGGEDOUT><p class="lb-login-msg lb-login-msg-info" role="status"><TMPL_VAR LOGIN.MSG_LOGGEDOUT></p></TMPL_IF>
+
+		<form method="post" action="/admin/dologin?t=<TMPL_VAR TARGET_URL>">
+			<input type="hidden" name="httpd_location" value="<TMPL_VAR TARGET ESCAPE=HTML>">
+
+			<label for="httpd_username"><TMPL_VAR LOGIN.LABEL_USER></label>
+			<input type="text" id="httpd_username" name="httpd_username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+
+			<label for="httpd_password"><TMPL_VAR LOGIN.LABEL_PASS></label>
+			<div class="lb-login-pass">
+				<input type="password" id="httpd_password" name="httpd_password" autocomplete="current-password" required>
+				<button type="button" class="lb-login-show" id="lb_login_show" aria-pressed="false" data-hide="<TMPL_VAR LOGIN.BTN_HIDE>"><TMPL_VAR LOGIN.BTN_SHOW></button>
+			</div>
+
+			<button type="submit" class="lb-login-submit"><TMPL_VAR LOGIN.BTN_LOGIN></button>
+		</form>
+	</main>
+	<script>
+	(function () {
+		var btn = document.getElementById('lb_login_show');
+		var pw = document.getElementById('httpd_password');
+		var txtShow = btn.textContent, txtHide = btn.getAttribute('data-hide');
+		btn.addEventListener('click', function () {
+			var show = pw.type === 'password';
+			pw.type = show ? 'text' : 'password';
+			btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+			btn.textContent = show ? txtHide : txtShow;
+		});
+	})();
+	</script>
+</body>
+</html>
