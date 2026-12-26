@@ -63,7 +63,19 @@ $template->param(
 	LBNAME       => ( $friendlyname ne '' ? $friendlyname : $hostname ),
 );
 
+# A background request (XHR/fetch) of a page whose session has ended follows
+# the redirect to this page. With status 200 a page that only checks the
+# status would report success (e.g. "saved"), so such a request gets 401.
+# A page opened in the browser asks for text/html and is not a background
+# request; Sec-Fetch-Dest is only sent via HTTPS or localhost.
+my $background = 0;
+$background = 1 if lc( $ENV{HTTP_X_REQUESTED_WITH} // '' ) eq 'xmlhttprequest';
+$background = 1 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) eq 'empty';
+$background = 1 if ( $ENV{HTTP_ACCEPT} // '' ) !~ m{text/html}i;
+$background = 0 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) =~ /^(?:document|iframe|frame)$/;
+
 print $cgi->header(
+	( $background ? ( -status => '401 Unauthorized' ) : () ),
 	-type          => 'text/html',
 	-charset       => 'utf-8',
 	-Cache_Control => 'no-store',
