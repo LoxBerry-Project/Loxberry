@@ -205,9 +205,10 @@ function refresh_storage_$R::formid(currentpath) {
 				option.attr("disabled", "disabled");
 			}
 			select.append(option);
-			if(currentpath.startsWith(stor[i].PATH)) {
+			// Compare whole folder names: /data2 is not a folder in /data
+			var foldertmp = currentpath.substr(stor[i].PATH.length);
+			if(currentpath.startsWith(stor[i].PATH) && (foldertmp == "" || foldertmp.startsWith("/") || stor[i].PATH.endsWith("/"))) {
 				select.val(i+1);
-				var foldertmp = currentpath.substr(stor[i].PATH.length);
 				\$("#$R::formid-folder").val(foldertmp);
 			}
 		}
