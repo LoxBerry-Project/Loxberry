@@ -79,6 +79,8 @@ function LOGEMERGE {
 	if [ "$pSTATUS" -gt 0 ];then ARRLOGS["$ACTIVELOG.status"]=0; fi
 }
 function LOGSTART {
+	local IFS=' '
+	local MESSAGE="$*"
 	if [ -n "$FILENAME" ]
 	then
 		COUNTER=0
@@ -91,21 +93,24 @@ function LOGSTART {
 	if [ -n "$PACKAGE" ] && [ -n "$NAME" ] && ([ -n "$LOGDIR" ] || [ -n "$FILENAME" ] || [ -n "$NOFILE" ])
 	then
 		LOGS=$((LOGS + 1))
-		PARAM=""
+		local LOGOUT PARAM=()
 		if [ "$LOGS" -eq 1 ];then ACTIVELOG=1; fi
-		if [ -n "$STDERR" ];then PARAM=" --stderr=1"; ARRLOGS["$LOGS.stderr"]=$STDERR; fi
-		if [ -n "$APPEND" ];then PARAM=" --append=1"; ARRLOGS["$LOGS.append"]=$APPEND; fi
+		if [ -n "$STDERR" ];then PARAM+=("--stderr=1"); ARRLOGS["$LOGS.stderr"]=$STDERR; fi
+		if [ -n "$APPEND" ];then PARAM+=("--append=1"); ARRLOGS["$LOGS.append"]=$APPEND; fi
 		if [ -n "$NOFILE" ];then
-			PARAM="$PARAM --nofile=1"
+			PARAM+=("--nofile=1")
 			ARRLOGS["$LOGS.nofile"]=$NOFILE
 		else
-			if [ -n "$FILENAME" ];then PARAM="$PARAM --filename=$FILENAME"; fi
-			if [ -n "$LOGDIR" ];then PARAM="$PARAM --logdir=$LOGDIR"; ARRLOGS["$LOGS.logdir"]=$LOGDIR; fi
+			if [ -n "$FILENAME" ];then PARAM+=("--filename=$FILENAME"); fi
+			if [ -n "$LOGDIR" ];then PARAM+=("--logdir=$LOGDIR"); ARRLOGS["$LOGS.logdir"]=$LOGDIR; fi
 		fi
 		ARRLOGS["$LOGS.name"]=$NAME
 		ARRLOGS["$LOGS.package"]=$PACKAGE
-		LOG=(`$LBHOMEDIR/libs/bashlib/initlog.php --name=$NAME --package=$PACKAGE$PARAM "--message=$@"`)
-		FILENAME=${LOG[0]//\"}
+		# The last line is: "filename" loglevel dbkey
+		LOGOUT=$("$LBHOMEDIR/libs/bashlib/initlog.php" "--name=$NAME" "--package=$PACKAGE" "${PARAM[@]}" "--message=$MESSAGE")
+		LOG=()
+		if [[ "${LOGOUT##*$'\n'}" =~ ^\"(.*)\"\ ([^\ ]*)\ ?(.*)$ ]];then LOG=("${BASH_REMATCH[@]:1}"); fi
+		FILENAME=${LOG[0]}
 		ARRLOGS["$LOGS.filename"]=$FILENAME
 		if [ -z "$LOGLEVEL" ];then LOGLEVEL=${LOG[1]}; fi
 		ARRLOGS["$LOGS.loglevel"]=$LOGLEVEL
@@ -131,7 +136,7 @@ function LOGSTART {
 		fi
 		if [ -n "$FILENAME" ]; then
 			ARRLOGS["$LOGS.fileid"]=$((LOGS + 199))
-			eval "exec ${ARRLOGS["$LOGS.fileid"]}>>$FILENAME"
+			eval "exec ${ARRLOGS["$LOGS.fileid"]}>>\"\$FILENAME\""
 		fi
 	else
 		echo "Log could not be set because PACKAGE and/or NAME is not given" 1>&2
@@ -139,12 +144,13 @@ function LOGSTART {
 	fi
 }
 function LOGEND {
+	local IFS=' '
 	loadvariables
 	if [ "$pLOGLEVEL" -ge -1 ]
 	then
 		strSTATUS=""
 		if [ "$pSTATUS" -lt 99 ];then strSTATUS=" --status=${pSTATUS}"; fi
-		$LBHOMEDIR/libs/bashlib/initlog.php --action=logend --dbkey=${pDBKEY}${strSTATUS} "--message=$@"
+		$LBHOMEDIR/libs/bashlib/initlog.php --action=logend --dbkey=${pDBKEY}${strSTATUS} "--message=$*"
 
 	fi
 }
