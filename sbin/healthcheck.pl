@@ -38,6 +38,7 @@ parse_options(@ARGV);
 push (@checks, "check_lbversion");
 push (@checks, "check_kernel");
 push (@checks, "check_arch");
+push (@checks, "check_os");
 push (@checks, "check_cputemp");
 push (@checks, "check_voltage");
 push (@checks, "check_readonlyrootfs");
@@ -865,6 +866,55 @@ sub check_arch
 		}
 		$result{'status'} = '6';
 		$result{'result'} = "$architecture";
+	};
+	if ($@) {
+		$result{status} = '3';
+		$result{result} = "Error executing the test: $@";
+	}
+
+	return(\%result);
+
+}
+
+# Check operating system and the requirements of LoxBerry 5 (issue #1629)
+sub check_os
+{
+
+	my %result;
+	my ($action) = @_;
+
+	my $sub_name = (caller(0))[3];
+	$sub_name =~ s/main:://;
+	$result{'sub'} = "$sub_name";
+	$result{'title'} = 'Operating System';
+	$result{'desc'} = 'Shows Debian and DietPi version and checks the requirements of LoxBerry 5';
+
+	# Only return Title/Desc for Webif without check
+	if ($action eq "title") {
+		return(\%result);
+	}
+
+	# Perform check
+	eval {
+		require LoxBerry::System::Requirements;
+		require LoxBerry::JSON;
+		my $os = LoxBerry::System::Requirements::os_release();
+		my $dietpi = LoxBerry::System::Requirements::dietpi_version();
+		my $text = $os->{PRETTY_NAME} || 'Unknown';
+		$text .= ", DietPi $dietpi" if defined $dietpi;
+
+		my $gencfg = LoxBerry::JSON->new()->open( filename => "$lbsconfigdir/general.json", readonly => 1 );
+		my @missing = grep { !$_->{ok} } LoxBerry::System::Requirements::lb5_requirements(
+			lbversion      => LoxBerry::System::lbversion(),
+			gatewayversion => ( $gencfg && $gencfg->{Mqtt} ) ? $gencfg->{Mqtt}->{Gatewayversion} : undef,
+		);
+		if (@missing) {
+			$result{'status'} = '4';
+			$result{'result'} = "$text. Not ready for LoxBerry 5: " . join(' ', map { $_->{en} } @missing);
+		} else {
+			$result{'status'} = '5';
+			$result{'result'} = "$text. Ready for LoxBerry 5.";
+		}
 	};
 	if ($@) {
 		$result{status} = '3';
