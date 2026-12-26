@@ -85,7 +85,7 @@
 	
 	$result = (string)$result;	// false if the request failed
 	$jsonstr = isJson($result);
-	$result = !empty($jsonstr) ? $jsonstr : substr( $result, $start, $length );
+	$result = !empty($jsonstr) ? $jsonstr : (string)substr( $result, $start, $length );	// PHP 7: false if start is behind the end
 	
 	if( $result === '' ) {
 		unset($dataset[$topic]);
