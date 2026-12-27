@@ -40,6 +40,7 @@ my $nextconfigpoll = 0;
 my $nextsavedatafile = 0;
 my $nextdatacleanup = 0;
 my $mqtt;
+my $mqtt_tls = 0;
 
 my $pollms = 50;
 my $datacleanup_olderthan_secs = 7*24*60*60;
@@ -65,6 +66,9 @@ LOGSTART "MQTT Finder started";
 
 # Create monitor to handle config file changes
 my $monitor = File::Monitor->new();
+# Watch only once: watch() on a watched file starts over, so scan() would never
+# report a change
+$monitor->watch( $cfgfile );
 
 # Open Unix socket
 my $unixsock = open_unix_socket( $unixsocketpath );
@@ -77,7 +81,8 @@ while(1) {
 	# Check mqtt connection and read config
 	if(time>$nextconfigpoll) {
 		if(!$mqtt->{socket}) {
-			LOGWARN "No connection to MQTT Server $cfg->{Mqtt}->{Brokerhost} - Check host/port/user/pass and your connection.";
+			my $tlserror = $mqtt_tls && $IO::Socket::SSL::SSL_ERROR ? " TLS error: $IO::Socket::SSL::SSL_ERROR." : "";
+			LOGWARN "No connection to MQTT Server $cfg->{Mqtt}->{Brokerhost} - Check host/port/user/pass and your connection.$tlserror";
 		} 
 		# LOGINF("Read_config");
 		read_config();
@@ -151,10 +156,6 @@ sub read_config
 	$nextconfigpoll = time+5;
 	
 	
-	# # Watch config config
-	$monitor->watch( $cfgfile );
-	# $monitor->watch( $credfile );
-	
 	my @changes = $monitor->scan;
 	
 	
@@ -180,12 +181,13 @@ sub read_config
 
 	# General.json Config file
 	$json = LoxBerry::JSON->new();
-	$cfg = $json->open(filename => $cfgfile, readonly => 1);
+	my $newcfg = eval { $json->open(filename => $cfgfile, readonly => 1) };
 
-	if(!$cfg) {
+	if(!$newcfg or !$newcfg->{Mqtt}) {
 		LOGCRIT "Could not read json configuration. Possibly not a valid json?";
 		return;
 	}
+	$cfg = $newcfg;
 
 	# Clear topic cache when broker connection changes
 	if( defined $old_brokerhost &&
@@ -225,18 +227,45 @@ sub read_config
 	}
 	
 	undef $mqtt;
+	# LoxBerry::IO keeps its own reference and would return the old connection
+	undef $LoxBerry::IO::mqtt;
+	
+	# An external broker may require TLS. Let LoxBerry::IO decide that and connect,
+	# so its TLS and certificate settings apply. The local broker is used on the
+	# plain port as before.
+	$mqtt_tls = 0;
+	my $tlsinfo = "";
+	if( !is_enabled( $cfg->{Mqtt}->{Uselocalbroker} // 'true' ) ) {
+		# LoxBerry::System reads general.json only once per process - hand it the
+		# current settings, otherwise a changed setting would go unnoticed
+		LoxBerry::System::read_generaljson();
+		$LoxBerry::System::mqttcfg = $cfg->{Mqtt};
+		my $cred = LoxBerry::IO::mqtt_connectiondetails();
+		if( $cred->{tls} ) {
+			$mqtt_tls = 1;
+			$tlsinfo = " with TLS, certificate validation " . ($cred->{tls_verify} ? "on" : "off");
+			$IO::Socket::SSL::SSL_ERROR = undef;
+		}
+	}
 	
 	# Reconnect MQTT broker
-	LOGINF "Connecting MQTT Server " . $cfg->{Mqtt}->{Brokerhost} . ":" . $cfg->{Mqtt}->{Brokerport};
+	LOGINF "Connecting MQTT Server " . $cfg->{Mqtt}->{Brokerhost} . ":" . $cfg->{Mqtt}->{Brokerport} . $tlsinfo;
 	eval {
 		
 		$ENV{MQTT_SIMPLE_ALLOW_INSECURE_LOGIN} = 1;
 		
-		$mqtt = Net::MQTT::Simple->new($cfg->{Mqtt}->{Brokerhost}.":".$cfg->{Mqtt}->{Brokerport});
-		
 		if($cfg->{Mqtt}->{Brokeruser} or $cfg->{Mqtt}->{Brokerpass}) {
 			LOGINF "Login at MQTT Server with user $cfg->{Mqtt}->{Brokeruser}";
-			$mqtt->login($cfg->{Mqtt}->{Brokeruser}, $cfg->{Mqtt}->{Brokerpass});
+		}
+		
+		if($mqtt_tls) {
+			# Includes the login
+			$mqtt = LoxBerry::IO::mqtt_connect() or die "LoxBerry::IO::mqtt_connect failed\n";
+		} else {
+			$mqtt = Net::MQTT::Simple->new($cfg->{Mqtt}->{Brokerhost}.":".$cfg->{Mqtt}->{Brokerport});
+			if($cfg->{Mqtt}->{Brokeruser} or $cfg->{Mqtt}->{Brokerpass}) {
+				$mqtt->login($cfg->{Mqtt}->{Brokeruser}, $cfg->{Mqtt}->{Brokerpass});
+			}
 		}
 		
 		LOGINF "Subscribing #";

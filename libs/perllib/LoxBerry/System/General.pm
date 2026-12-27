@@ -7,7 +7,7 @@ use strict;
 package LoxBerry::System::General;
 use parent 'LoxBerry::JSON';
 
-our $VERSION = "2.2.0.4";
+our $VERSION = "4.0.0.1";
 our $DEBUG;
 
 
@@ -188,6 +188,12 @@ EOF
 	print $fh join( "\n", @miniservers );
 	print $fh $binaries;
 	close $fh;
+	
+	# If root had to create the file, loxberry must still be able to write it
+	eval {
+		my ($login,$pass,$uid,$gid) = getpwnam("loxberry");
+		chown $uid, $gid, $self->{_generalcfg};
+	};
 
 }
 

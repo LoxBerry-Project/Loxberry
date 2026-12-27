@@ -7,7 +7,7 @@ use HTML::Entities;
 
 package LoxBerry::LoxoneTemplateBuilder;
 
-our $VERSION = "2.0.0.6";
+our $VERSION = "2.0.0.8";
 our $DEBUG = 0;
 
 if ($DEBUG) {
@@ -26,9 +26,9 @@ sub VirtualInHttp
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				PollingTime => $params{PollingTime} ? $params{PollingTime} : "60",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				PollingTime => _v($params{PollingTime}, "60"),
 				_type => 'VirtualInHttp'
 	};
 	
@@ -48,7 +48,9 @@ sub VirtualInHttpCmd
 	print STDERR "VirtualInHttpCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualInHttpCmd}[@$self->{VirtualInHttpCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualInHttpCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -64,17 +66,17 @@ sub VirtualInHttpCmd
 	my %VICmd = ( 
 				_deleted => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Check => $params{Check} ? $params{Check} : "",
+				Comment => _v($params{Comment}, ""),
+				Check => _v($params{Check}, ""),
 				Signed => ( defined $params{Signed} and !is_enabled($params{Signed}) ) ? "false" : "true",
 				Analog => ( defined $params{Analog} and !is_enabled($params{Analog}) ) ? "false" : "true",
-				SourceValLow => $params{SourceValLow} ? $params{SourceValLow} : "0",
-				DestValLow => $params{DestValLow} ? $params{DestValLow} : "0",
-				SourceValHigh => $params{SourceValHigh} ? $params{SourceValHigh} : "100",
-				DestValHigh => $params{DestValHigh} ? $params{DestValHigh} : "100",
-				DefVal => $params{DefVal} ? $params{DefVal} : "0",
-				MinVal => $params{MinVal} ? $params{MinVal} : "-2147483647",
-				MaxVal => $params{MaxVal} ? $params{MaxVal} : "2147483647"
+				SourceValLow => _v($params{SourceValLow}, "0"),
+				DestValLow => _v($params{DestValLow}, "0"),
+				SourceValHigh => _v($params{SourceValHigh}, "100"),
+				DestValHigh => _v($params{DestValHigh}, "100"),
+				DefVal => _v($params{DefVal}, "0"),
+				MinVal => _v($params{MinVal}, "-2147483647"),
+				MaxVal => _v($params{MaxVal}, "2147483647")
 	);
 
 	push @{$self->{VirtualInHttpCmd}}, \%VICmd;
@@ -95,9 +97,9 @@ sub VirtualInUdp
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				Port => $params{Port} ? $params{Port} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				Port => _v($params{Port}, ""),
 				_type => 'VirtualInUdp'
 	};
 	
@@ -117,7 +119,9 @@ sub VirtualInUdpCmd
 	print STDERR "VirtualInUdpCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualInUdpCmd}[@$self->{VirtualInUdpCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualInUdpCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -133,18 +137,18 @@ sub VirtualInUdpCmd
 	my %VICmd = ( 
 				_deleted => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				Check => $params{Check} ? $params{Check} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				Check => _v($params{Check}, ""),
 				Signed => ( defined $params{Signed} and !is_enabled($params{Signed}) ) ? "false" : "true",
 				Analog => ( defined $params{Analog} and !is_enabled($params{Analog}) ) ? "false" : "true",
-				SourceValLow => $params{SourceValLow} ? $params{SourceValLow} : "0",
-				DestValLow => $params{DestValLow} ? $params{DestValLow} : "0",
-				SourceValHigh => $params{SourceValHigh} ? $params{SourceValHigh} : "100",
-				DestValHigh => $params{DestValHigh} ? $params{DestValHigh} : "100",
-				DefVal => $params{DefVal} ? $params{DefVal} : "0",
-				MinVal => $params{MinVal} ? $params{MinVal} : "-2147483647",
-				MaxVal => $params{MaxVal} ? $params{MaxVal} : "2147483647"
+				SourceValLow => _v($params{SourceValLow}, "0"),
+				DestValLow => _v($params{DestValLow}, "0"),
+				SourceValHigh => _v($params{SourceValHigh}, "100"),
+				DestValHigh => _v($params{DestValHigh}, "100"),
+				DefVal => _v($params{DefVal}, "0"),
+				MinVal => _v($params{MinVal}, "-2147483647"),
+				MaxVal => _v($params{MaxVal}, "2147483647")
 	);
 
 	push @{$self->{VirtualInUdpCmd}}, \%VICmd;
@@ -165,11 +169,11 @@ sub VirtualOut
 	
 	my $self = { 
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				Address => $params{Address} ? $params{Address} : "",
-				CmdInit => $params{CmdInit} ? $params{CmdInit} : "",
+				Comment => _v($params{Comment}, ""),
+				Address => _v($params{Address}, ""),
+				CmdInit => _v($params{CmdInit}, ""),
 				CloseAfterSend => ( defined $params{CloseAfterSend} and !is_enabled($params{CloseAfterSend}) ) ? "false" : "true",
-				CmdSep => $params{CmdSep} ? $params{CmdSep} : "",
+				CmdSep => _v($params{CmdSep}, ""),
 				_type => 'VirtualOut'
 	};
 	
@@ -187,7 +191,9 @@ sub VirtualOutCmd
 	print STDERR "VirtualOutCmd: Number of parameters: " . @_ . "\n" if ($DEBUG);
 	if(@_ == 1) {
 		my $elementnr = shift;
-		return $self->{VirtualOutCmd}[@$self->{VirtualOutCmd}-1];
+		# 1-based, like delete()
+		return undef if ( !defined $elementnr or $elementnr !~ /^\d+$/ or $elementnr < 1 );
+		return $self->{VirtualOutCmd}[$elementnr-1];
 	}
 	
 	if (@_ % 2) {
@@ -204,18 +210,18 @@ sub VirtualOutCmd
 				_deleted => undef,
 				ID => undef,
 				Title => $params{Title},
-				Comment => $params{Comment} ? $params{Comment} : "",
-				CmdOnMethod => $params{CmdOnMethod} ? $params{CmdOnMethod} : "GET",
-				CmdOn => $params{CmdOn} ? $params{CmdOn} : "",
-				CmdOnHTTP => $params{CmdOnHTTP} ? $params{CmdOnHTTP} : "",
-				CmdOnPost => $params{CmdOnPost} ? $params{CmdOnPost} : "",
-				CmdOffMethod => $params{CmdOffMethod} ? $params{CmdOffMethod} : "GET",
-				CmdOff => $params{CmdOff} ? $params{CmdOff} : "",
-				CmdOffHTTP => $params{CmdOffHTTP} ? $params{CmdOffHTTP} : "",
-				CmdOffPost => $params{CmdOffPost} ? $params{CmdOffPost} : "",
+				Comment => _v($params{Comment}, ""),
+				CmdOnMethod => _v($params{CmdOnMethod}, "GET"),
+				CmdOn => _v($params{CmdOn}, ""),
+				CmdOnHTTP => _v($params{CmdOnHTTP}, ""),
+				CmdOnPost => _v($params{CmdOnPost}, ""),
+				CmdOffMethod => _v($params{CmdOffMethod}, "GET"),
+				CmdOff => _v($params{CmdOff}, ""),
+				CmdOffHTTP => _v($params{CmdOffHTTP}, ""),
+				CmdOffPost => _v($params{CmdOffPost}, ""),
 				Analog => is_enabled($params{Analog}) ? "true" : "false",
-				Repeat => $params{Repeat} ? $params{Repeat} : "0",
-				RepeatRate => $params{RepeatRate} ? $params{RepeatRate} : "0",
+				Repeat => _v($params{Repeat}, "0"),
+				RepeatRate => _v($params{RepeatRate}, "0"),
 	);
 
 	push @{$self->{VirtualOutCmd}}, \%VICmd;
@@ -235,9 +241,9 @@ sub output
 		$o .= '<?xml version="1.0" encoding="utf-8"?>'.$crlf;
 
 		$o .= '<VirtualInHttp ';
-		$o .= 'Title="'.HTML::Entities::encode_entities($self->{Title}).'" ';
-		$o .= 'Comment="'.HTML::Entities::encode_entities($self->{Comment}).'" ';
-		$o .= 'Address="'.HTML::Entities::encode_entities($self->{Address}).'" ';
+		$o .= 'Title="'._enc($self->{Title}).'" ';
+		$o .= 'Comment="'._enc($self->{Comment}).'" ';
+		$o .= 'Address="'._enc($self->{Address}).'" ';
 		$o .= 'PollingTime="'.$self->{PollingTime}.'"';
 		$o .= '>'.$crlf;
 		
@@ -245,9 +251,9 @@ sub output
 			next if $VIcmd->{_deleted};
 			
 			$o .= "\t".'<VirtualInHttpCmd ';
-			$o .= 'Title="'.HTML::Entities::encode_entities($VIcmd->{Title}).'" ';
-			$o .= 'Comment="'.HTML::Entities::encode_entities($VIcmd->{Comment}).'" ';
-			$o .= 'Check="'.HTML::Entities::encode_entities($VIcmd->{Check}).'" ';
+			$o .= 'Title="'._enc($VIcmd->{Title}).'" ';
+			$o .= 'Comment="'._enc($VIcmd->{Comment}).'" ';
+			$o .= 'Check="'._enc($VIcmd->{Check}).'" ';
 			$o .= 'Signed="'.$VIcmd->{Signed}.'" ';
 			$o .= 'Analog="'.$VIcmd->{Analog}.'" ';
 			$o .= 'SourceValLow="'.$VIcmd->{SourceValLow}.'" ';
@@ -268,20 +274,20 @@ sub output
 		$o .= '<?xml version="1.0" encoding="utf-8"?>'.$crlf;
 
 		$o .= '<VirtualInUdp ';
-		$o .= 'Title="'.HTML::Entities::encode_entities($self->{Title}).'" ';
-		$o .= 'Comment="'.HTML::Entities::encode_entities($self->{Comment}).'" ';
-		$o .= 'Address="'.HTML::Entities::encode_entities($self->{Address}).'" ';
-		$o .= 'Port="'.HTML::Entities::encode_entities($self->{Port}).'" ';
+		$o .= 'Title="'._enc($self->{Title}).'" ';
+		$o .= 'Comment="'._enc($self->{Comment}).'" ';
+		$o .= 'Address="'._enc($self->{Address}).'" ';
+		$o .= 'Port="'._enc($self->{Port}).'" ';
 		$o .= '>'.$crlf;
 		
 		foreach my $VIcmd ( @{$self->{VirtualInUdpCmd}} ) {
 			next if $VIcmd->{_deleted};
 			
 			$o .= "\t".'<VirtualInUdpCmd ';
-			$o .= 'Title="'.HTML::Entities::encode_entities($VIcmd->{Title}).'" ';
-			$o .= 'Comment="'.HTML::Entities::encode_entities($VIcmd->{Comment}).'" ';
-			$o .= 'Address="'.HTML::Entities::encode_entities($VIcmd->{Address}).'" ';
-			$o .= 'Check="'.HTML::Entities::encode_entities($VIcmd->{Check}).'" ';
+			$o .= 'Title="'._enc($VIcmd->{Title}).'" ';
+			$o .= 'Comment="'._enc($VIcmd->{Comment}).'" ';
+			$o .= 'Address="'._enc($VIcmd->{Address}).'" ';
+			$o .= 'Check="'._enc($VIcmd->{Check}).'" ';
 			$o .= 'Signed="'.$VIcmd->{Signed}.'" ';
 			$o .= 'Analog="'.$VIcmd->{Analog}.'" ';
 			$o .= 'SourceValLow="'.$VIcmd->{SourceValLow}.'" ';
@@ -302,12 +308,12 @@ sub output
 		$o .= '<?xml version="1.0" encoding="utf-8"?>'.$crlf;
 
 		$o .= '<VirtualOut ';
-		$o .= 'Title="'.HTML::Entities::encode_entities($self->{Title}).'" ';
-		$o .= 'Comment="'.HTML::Entities::encode_entities($self->{Comment}).'" ';
-		$o .= 'Address="'.HTML::Entities::encode_entities($self->{Address}).'" ';
-		$o .= 'CmdInit="'.HTML::Entities::encode_entities($self->{CmdInit}).'" ';
+		$o .= 'Title="'._enc($self->{Title}).'" ';
+		$o .= 'Comment="'._enc($self->{Comment}).'" ';
+		$o .= 'Address="'._enc($self->{Address}).'" ';
+		$o .= 'CmdInit="'._enc($self->{CmdInit}).'" ';
 		$o .= 'CloseAfterSend="'.$self->{CloseAfterSend}.'" ';
-		$o .= 'CmdSep="'.HTML::Entities::encode_entities($self->{CmdSep}).'" ';
+		$o .= 'CmdSep="'._enc($self->{CmdSep}).'" ';
 		$o .= '>'.$crlf;
 		
 		my $id = 0;
@@ -316,16 +322,16 @@ sub output
 			$id++;
 			$o .= "\t".'<VirtualOutCmd ';
 			$o .= 'ID="'.$id.'" ';
-			$o .= 'Title="'.HTML::Entities::encode_entities($VIcmd->{Title}).'" ';
-			$o .= 'Comment="'.HTML::Entities::encode_entities($VIcmd->{Comment}).'" ';
+			$o .= 'Title="'._enc($VIcmd->{Title}).'" ';
+			$o .= 'Comment="'._enc($VIcmd->{Comment}).'" ';
 			$o .= 'CmdOnMethod="'.uc($VIcmd->{CmdOnMethod}).'" ';
-			$o .= 'CmdOn="'.HTML::Entities::encode_entities($VIcmd->{CmdOn}).'" ';
-			$o .= 'CmdOnHTTP="'.HTML::Entities::encode_entities($VIcmd->{CmdOnHTTP}).'" ';
-			$o .= 'CmdOnPost="'.HTML::Entities::encode_entities($VIcmd->{CmdOnPost}).'" ';
+			$o .= 'CmdOn="'._enc($VIcmd->{CmdOn}).'" ';
+			$o .= 'CmdOnHTTP="'._enc($VIcmd->{CmdOnHTTP}).'" ';
+			$o .= 'CmdOnPost="'._enc($VIcmd->{CmdOnPost}).'" ';
 			$o .= 'CmdOffMethod="'.uc($VIcmd->{CmdOffMethod}).'" ';
-			$o .= 'CmdOff="'.HTML::Entities::encode_entities($VIcmd->{CmdOff}).'" ';
-			$o .= 'CmdOffHTTP="'.HTML::Entities::encode_entities($VIcmd->{CmdOffHTTP}).'" ';
-			$o .= 'CmdOffPost="'.HTML::Entities::encode_entities($VIcmd->{CmdOffPost}).'" ';
+			$o .= 'CmdOff="'._enc($VIcmd->{CmdOff}).'" ';
+			$o .= 'CmdOffHTTP="'._enc($VIcmd->{CmdOffHTTP}).'" ';
+			$o .= 'CmdOffPost="'._enc($VIcmd->{CmdOffPost}).'" ';
 			$o .= 'Analog="'.$VIcmd->{Analog}.'" ';
 			$o .= 'Repeat="'.$VIcmd->{Repeat}.'" ';
 			$o .= 'RepeatRate="'.$VIcmd->{RepeatRate}.'"';
@@ -351,7 +357,7 @@ sub htmltable
 	if($self->{_type} eq 'VirtualInHttp') {
 		$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Title}).$crlf;
+		$o .= "			"._enc($self->{Title}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '	</div>'.$crlf;
 		
@@ -361,13 +367,13 @@ sub htmltable
 			$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 			$o .= '		<div class="templatebuilder_row templatebuilder_row_name" style="display:table-row">'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Title}).$crlf;
+			$o .= "				"._enc($VIcmd->{Title}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Comment}).$crlf;
+			$o .= "				"._enc($VIcmd->{Comment}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Check}).$crlf;
+			$o .= "				"._enc($VIcmd->{Check}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '		</div>'.$crlf;
 			$o .= '	</div>'.$crlf;
@@ -378,29 +384,29 @@ sub htmltable
 	if($self->{_type} eq 'VirtualInUdp') {
 		$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Title}).$crlf;
+		$o .= "			"._enc($self->{Title}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Address}).$crlf;
+		$o .= "			"._enc($self->{Address}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Port}).$crlf;
+		$o .= "			"._enc($self->{Port}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '	</div>'.$crlf;
 		
-		foreach my $VIcmd ( @{$self->{VirtualInHttpCmd}} ) {
+		foreach my $VIcmd ( @{$self->{VirtualInUdpCmd}} ) {
 			next if $VIcmd->{_deleted};
 		
 			$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 			$o .= '		<div class="templatebuilder_row templatebuilder_row_name" style="display:table-row">'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Title}).$crlf;
+			$o .= "				"._enc($VIcmd->{Title}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Comment}).$crlf;
+			$o .= "				"._enc($VIcmd->{Comment}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Check}).$crlf;
+			$o .= "				"._enc($VIcmd->{Check}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '		</div>'.$crlf;
 			$o .= '	</div>'.$crlf;
@@ -411,26 +417,26 @@ sub htmltable
 	if($self->{_type} eq 'VirtualOut') {
 		$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Title}).$crlf;
+		$o .= "			"._enc($self->{Title}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '		<div class="templatebuilder_row" style="display:table-row">'.$crlf;
-		$o .= "			".HTML::Entities::encode_entities($self->{Address}).$crlf;
+		$o .= "			"._enc($self->{Address}).$crlf;
 		$o .= '		</div>'.$crlf;
 		$o .= '	</div>'.$crlf;
 		
-		foreach my $VIcmd ( @{$self->{VirtualInHttpCmd}} ) {
+		foreach my $VIcmd ( @{$self->{VirtualOutCmd}} ) {
 			next if $VIcmd->{_deleted};
 		
 			$o .= '	<div class="templatebuilder_body" style="display:table-row-group">'.$crlf;
 			$o .= '		<div class="templatebuilder_row templatebuilder_row_name" style="display:table-row">'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Title}).$crlf;
+			$o .= "				"._enc($VIcmd->{Title}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{Comment}).$crlf;
+			$o .= "				"._enc($VIcmd->{Comment}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '			<div class="templatebuilder_cell" style="display:table-cell;">'.$crlf;
-			$o .= "				".HTML::Entities::encode_entities($VIcmd->{CmdOnHTTP}).$crlf;
+			$o .= "				"._enc($VIcmd->{CmdOnHTTP}).$crlf;
 			$o .= '			</div>'.$crlf;
 			$o .= '		</div>'.$crlf;
 			$o .= '	</div>'.$crlf;
@@ -486,6 +492,34 @@ sub delete
 
 
 
+
+####################################################
+# _v - the given value, or the default if none was given.
+# 0 and "0" are values (MinVal => 0, CmdOn => "0"), only
+# undef and "" fall back to the default.
+####################################################
+sub _v
+{
+	my ($value, $default) = @_;
+	return ( defined $value and $value ne "" ) ? $value : $default;
+}
+
+####################################################
+# _enc - escape a text for the XML template and for htmltable().
+# Everything outside ASCII becomes a numeric reference (&#xFC;):
+# named ones like &uuml; exist in HTML only, XML parsers reject them.
+# The text may be a decoded string or UTF-8 bytes, plugins use both.
+####################################################
+sub _enc
+{
+	my ($text) = @_;
+	return "" if ( !defined $text );
+	# Fails and leaves $text as it is, if these are not UTF-8 bytes
+	utf8::decode($text) if ( $text !~ /[^\x00-\xFF]/ );
+	$text = HTML::Entities::encode_entities($text, q{<>&"'});
+	$text =~ s/([^\x00-\x7E])/sprintf('&#x%X;', ord($1))/ge;
+	return $text;
+}
 
 ####################################################
 # is_enabled - tries to detect if a string says 'True'

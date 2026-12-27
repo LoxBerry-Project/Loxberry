@@ -144,7 +144,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	global $mem_sendall_sec;
 	global $mem_sendall;
 	
-	$memfile = "/run/shm/msudp_mem_${msnr}_${udpport}.json";
+	$memfile = "/run/shm/msudp_mem_{$msnr}_{$udpport}.json";
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -249,7 +249,7 @@ function mshttp_call($msnr, $command)
 	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-	curl_close($ch);
+	unset($ch);
 	
 	if($curl_code != 200) {	
    // echo "Errors occured\n";
@@ -314,7 +314,7 @@ function mshttp_call2($msnr, $command, $options = array())
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	$curl_error = curl_error($ch);
-	curl_close($ch);
+	unset($ch);
 
 	$responseinfo['code'] = $curl_code;
 	$responseinfo['status'] = $curl_code . ($curl_error ? " " . $curl_error : "");
@@ -430,7 +430,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	global $mem_sendall_sec;
 	global $mem_sendall;
 	
-	$memfile = "/run/shm/mshttp_mem_${msnr}.json";
+	$memfile = "/run/shm/mshttp_mem_{$msnr}.json";
 	
 	if(file_exists($memfile)) {
 		// echo "Read file\n";
@@ -523,35 +523,30 @@ function mshttp_send_mem($msnr, $params, $value = null)
 // Read MQTT connection details and credentials from MQTT plugin
 function mqtt_connectiondetails() {
 
-	global $cfgwasread;
-	global $cfg;
-
-	if (!isset($cfgwasread)) {
-		LBSystem::read_generaljson();
-	}
+	$generaljson = LBSystem::generaljson();
 
 	$cred = array();
-	$cred['brokerhost']    = $cfg->Mqtt->Brokerhost;
-	$cred['brokerport']    = $cfg->Mqtt->Brokerport;   // plain port — always set, backward compatible
-	$cred['websocketport'] = !empty($cfg->Mqtt->Websocketport) ? $cfg->Mqtt->Websocketport : "9001";
-	$cred['brokeruser']    = $cfg->Mqtt->Brokeruser;
-	$cred['brokerpass']    = $cfg->Mqtt->Brokerpass;
-	$cred['udpinport']     = $cfg->Mqtt->Udpinport;
+	$cred['brokerhost']    = $generaljson->Mqtt->Brokerhost;
+	$cred['brokerport']    = $generaljson->Mqtt->Brokerport;   // plain port — always set, backward compatible
+	$cred['websocketport'] = !empty($generaljson->Mqtt->Websocketport) ? $generaljson->Mqtt->Websocketport : "9001";
+	$cred['brokeruser']    = $generaljson->Mqtt->Brokeruser;
+	$cred['brokerpass']    = $generaljson->Mqtt->Brokerpass;
+	$cred['udpinport']     = $generaljson->Mqtt->Udpinport;
 	$cred['brokeraddress'] = $cred['brokerhost'] . ":" . $cred['brokerport'];
 
-	$use_local = is_enabled($cfg->Mqtt->Uselocalbroker ?? 'true');
+	$use_local = is_enabled($generaljson->Mqtt->Uselocalbroker ?? 'true');
 
-	if ($use_local && is_enabled($cfg->Mqtt->Tlsenabled ?? 'false')) {
+	if ($use_local && is_enabled($generaljson->Mqtt->Tlsenabled ?? 'false')) {
 		$cred['tls']               = true;
 		$cred['tls_verify']        = false;
 		$cred['tls_cafile']        = '/etc/mosquitto/tls/ca.crt';
-		$cred['tls_brokerport']    = $cfg->Mqtt->Tlsport ?? 8883;
+		$cred['tls_brokerport']    = $generaljson->Mqtt->Tlsport ?? 8883;
 		$cred['tls_brokeraddress'] = $cred['brokerhost'] . ":" . $cred['tls_brokerport'];
-	} elseif (!$use_local && is_enabled($cfg->Mqtt->TlsExternalEnabled ?? 'false')) {
+	} elseif (!$use_local && is_enabled($generaljson->Mqtt->TlsExternalEnabled ?? 'false')) {
 		$cred['tls']               = true;
-		$cred['tls_verify']        = is_enabled($cfg->Mqtt->TlsExternalValidatecert ?? 'false');
+		$cred['tls_verify']        = is_enabled($generaljson->Mqtt->TlsExternalValidatecert ?? 'false');
 		$cred['tls_cafile']        = '/opt/loxberry/config/system/mqtt_external_ca.crt';
-		$cred['tls_brokerport']    = $cfg->Mqtt->Brokerport;   // external: TLS on the same port
+		$cred['tls_brokerport']    = $generaljson->Mqtt->Brokerport;   // external: TLS on the same port
 		$cred['tls_brokeraddress'] = $cred['brokeraddress'];
 	} else {
 		$cred['tls'] = false;

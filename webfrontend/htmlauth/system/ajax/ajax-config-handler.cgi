@@ -351,30 +351,6 @@ sub plugininstall_status
 }
 
 ###################################################################
-# change general.cfg (internal function)
-###################################################################
-sub change_generalcfg
-{
-	print STDERR "LBDEV info: ajax-config-handler.cgi called with change_generalcfg. This is deprecated.";
-	my ($key, $val) = @_;
-	if (!$key) {
-		return undef;
-	}
-	my $cfg = new Config::Simple("$lbsconfigdir/general.cfg") or return undef;
-
-	if (!$val) {
-		# Delete key
-		$cfg->delete($key);
-	} else {
-		$cfg->param($key, $val);
-	}
-	$cfg->write() or return undef;
-	$response{error} = 0;
-	$response{message} = "OK";
-	return 1;
-}
-
-###################################################################
 # change general.json (internal function)
 ###################################################################
 sub change_generaljson

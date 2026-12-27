@@ -378,7 +378,7 @@ class LBAuth
 		$body = curl_exec($ch);
 		$code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 		$err  = curl_error($ch);
-		curl_close($ch);
+		unset($ch);
 		// no connection at all -> code 0
 		if ($body === false || !$code) { return array(null, null, $err ? $err : 'no connection'); }
 		return array(intval($code), $body, strval($code));
