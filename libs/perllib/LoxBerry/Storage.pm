@@ -102,17 +102,18 @@ sub get_netshares
 
 				print STDERR "Check share $LoxBerry::System::lbhomedir/system/storage/$type/$server/$share \n" if ($DEBUG);
 
-				# Check read/write state
-				qx(ls \"$LoxBerry::System::lbhomedir/system/storage/$type/$server/$share\" 2>/dev/null);
-
-				if ($? eq 0) {
+				# Check read/write state - without a shell, names come from
+				# the storage folder and from the server
+				my $path = "$LoxBerry::System::lbhomedir/system/storage/$type/$server/$share";
+				if (-d $path ? opendir(my $fh4, $path) : -e $path) {
 					$state = "Readonly";
 				}
-				qx(touch \"$LoxBerry::System::lbhomedir/system/storage/$type/$server/$share/check_loxberry_rw_state.tmp\" 2>/dev/null);
-				if ($? eq 0) {
+				my $testfile = "$path/check_loxberry_rw_state.tmp";
+				if (open(my $fh5, '>>', $testfile)) {
+					close($fh5);
 					$state = "Writable";
+					unlink($testfile);
 				}
-				qx(rm \"$LoxBerry::System::lbhomedir/system/storage/$type/$server/$share/check_loxberry_rw_state.tmp\" 2>/dev/null);
 				if ( ($readwriteonly && $state ne "Writable") || !$state ) {
 					next;
 				}
