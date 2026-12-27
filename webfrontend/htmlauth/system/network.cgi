@@ -513,6 +513,17 @@ sub parse_interfaces_file {
 }
 
 #####################################################
+# Check a list separated by spaces (name servers):
+#   at least one entry, and every entry is valid
+#####################################################
+sub is_list
+{
+	my ($check, $list) = @_;
+	my @entries = split(' ', $list // '');
+	return @entries && !grep({ !$check->($_) } @entries);
+}
+
+#####################################################
 # Check IPv4
 #####################################################
 sub checkIPv4
@@ -524,7 +535,7 @@ sub checkIPv4
 	if (!is_ipv4($p{ip})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDIP'}"; }
 	if (!is_ipv4($p{mask})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNETMASK'}"; }
 	if (!is_ipv4($p{gateway})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDGATEWAYIP1'}"; }
-	if (!is_ipv4($p{dns})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1'}"; }
+	if (!is_list(\&is_ipv4, $p{dns})) { push @errors, "IPv4: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1'}"; }
 
 	# Check subnet (new() returns undef if the address or the mask is invalid)
 	my $netaddr = @errors ? undef : NetAddr::IP->new($p{ip}, $p{mask});
@@ -549,7 +560,7 @@ sub checkIPv6
 	if (!is_ipv6($p{ip})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDIPv6'}"; }
 	if (! defined $p{mask} or $p{mask} < 0 or $p{mask} > 128) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDPREFIXLENGTH_IPv6'}"; }
 	# if (!is_ipv6($p{gateway})) { push @errors, "$SL{'NETWORK.ERR_NOVALIDGATEWAYIP1_IPv6'}"; }
-	if (!is_ipv6($p{dns})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1_IPv6'}"; }
+	if (!is_list(\&is_ipv6, $p{dns})) { push @errors, "IPv6: $SL{'NETWORK.ERR_NOVALIDNAMESERVERIP1_IPv6'}"; }
 
 	$error .= join("<br>\n", @errors) . "<br>\n" if (@errors);
 
