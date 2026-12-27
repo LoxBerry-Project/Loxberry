@@ -58,6 +58,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 libs/pythonlib/testing/test_json_lock.py
 
+      - name: Python write_file tests
+        if: ${{ !cancelled() }}
+        run: python3 libs/pythonlib/testing/test_write_file.py
+
       - name: Perl tests (libs/perllib/t)
         if: ${{ !cancelled() }}
         run: prove -I libs/perllib libs/perllib/t
