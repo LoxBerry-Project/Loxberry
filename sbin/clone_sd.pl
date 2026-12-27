@@ -919,6 +919,10 @@ sub exclude_dirs
 {
 	my @dirs;
 	my $rootdev = (stat("/"))[0];
+	# The restored system needs all of @complete, and the folders in @top
+	# themselves. Links count with their target: /lib is often a link to /usr/lib.
+	my @complete = map { ( $_, Cwd::realpath($_) // () ) } ( qw(/bin /boot /etc /sbin /usr/bin /usr/sbin), glob("/lib* /usr/lib*") );
+	my @top = map { ( $_, Cwd::realpath($_) // () ) } ( qw(/opt /usr /usr/share /var /var/lib), $lbhomedir );
 	foreach my $entry ( my @list = @_ ) {
 		next if ( !defined $entry or ref($entry) or $entry eq "" );
 		if ( $entry !~ m{^/} or $entry =~ /[\r\n]/ ) {
@@ -931,12 +935,15 @@ sub exclude_dirs
 			next;
 		}
 		my $dir = Cwd::realpath($entry); # tar sees the real path, not a link
-		if ( !defined $dir or $dir =~ m{^/(?:(?:bin|boot|etc|lib\w*|opt|sbin|usr|var|var/lib))?$} or index( "$lbhomedir/", "$dir/" ) == 0 ) {
+		if ( !defined $dir or $dir eq "/" or ( grep { index( "$_/", "$dir/" ) == 0 } @complete, @top ) or ( grep { index( "$dir/", "$_/" ) == 0 } @complete ) ) {
 			LOGWARN "Cannot leave out $entry: the restored system would not work without it.";
 			next;
 		}
-		if ( (stat($dir))[0] != $rootdev ) {
-			LOGINF "$entry is on another drive and not part of the backup anyway.";
+		# A folder mounted with "bind" is on the same drive, but its data is copied
+		# from the original folder
+		my $mount = mount_of($dir);
+		if ( (stat($dir))[0] != $rootdev or $mount ne "/" ) {
+			LOGINF "$entry is in the mount $mount - nothing to leave out. Other drives are not part of the backup. If this is a folder of the system drive mounted with bind, enter the original folder.";
 			next;
 		}
 		push @dirs, $dir;
@@ -947,6 +954,17 @@ sub exclude_dirs
 		push @result, $dir;
 	}
 	return @result;
+}
+
+# Mount point a folder belongs to, "/" for the root partition itself
+sub mount_of
+{
+	my ($dir) = @_;
+	open( my $findmnt, "-|", "findmnt", "-n", "-o", "TARGET", "-T", $dir ) or return "/";
+	my $line = <$findmnt> // "/";
+	close $findmnt;
+	chomp $line;
+	return $line;
 }
 
 # Pattern for tar --anchored --exclude-from: the content of the folder, but not

@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
-# Folders left out of the backup: exclude_dirs, exclude_pattern and dir_size in
-# clone_sd.pl
+# Folders left out of the backup: exclude_dirs, mount_of, exclude_pattern and
+# dir_size in clone_sd.pl
 use strict;
 use warnings;
 use Test::More;
@@ -29,7 +29,7 @@ my $source = do {
 my ( @warn, @info );
 sub LOGWARN { push @warn, @_ }
 sub LOGINF  { push @info, @_ }
-foreach my $name (qw(exclude_dirs exclude_pattern dir_size)) {
+foreach my $name (qw(exclude_dirs mount_of exclude_pattern dir_size)) {
 	my ($function) = $source =~ /^(sub $name\s*\{.*?^\})/ms;
 	eval "$function; 1" or die $@;
 }
@@ -62,12 +62,30 @@ make_path($umlaut);
 my $fromjson = $umlaut;
 utf8::upgrade($fromjson);
 is_deeply( [ exclude_dirs($fromjson) ], [$umlaut], 'umlaut in the name' );
-foreach my $bad ( '/', '/etc', '/usr/', '/var/lib', '/mnt/..', 'mnt/x', "/mnt\n/x", $lbhomedir, "$dir/opt" ) {
+# /bin, /lib and so on are links into /usr on most systems
+symlink( '/usr/lib', "$dir/liblink" );
+symlink( $lbhomedir, "$dir/lblink" );
+my @system = grep { -d } qw(/bin /sbin /lib /lib64 /usr/bin /usr/sbin /usr/lib /usr/share /etc/apt /usr/lib/apt /lib/apt);
+foreach my $bad ( '/', '/etc', '/usr/', '/var/lib', '/mnt/..', 'mnt/x', "/mnt\n/x", $lbhomedir, "$dir/opt", "$dir/liblink", "$dir/lblink", @system ) {
 	@warn = ();
 	is_deeply( [ exclude_dirs($bad) ], [], "refused: " . $bad =~ s/\n/\\n/r );
 	is( scalar(@warn), 1, ' ... with a warning' );
 }
 is_deeply( [ exclude_dirs('/proc') ], [], 'folder on another drive' );
+is( mount_of('/proc'), '/proc', ' ... with its mount point' );
+{
+	# LoxBerry folder that is a link itself
+	local $lbhomedir = "$dir/lblink";
+	@warn = ();
+	is_deeply( [ exclude_dirs("$dir/opt/loxberry") ], [], 'refused: target of the LoxBerry folder' );
+	is( scalar(@warn), 1, ' ... with a warning' );
+}
+{
+	# Folder mounted with "bind": same drive, but another mount point
+	no warnings 'redefine';
+	local *mount_of = sub { "$dir/mnt" };
+	is_deeply( [ exclude_dirs("$dir/mnt/dietpi-backup") ], [], 'folder in a bind mount' );
+}
 
 cmp_ok( dir_size("$dir/mnt/dietpi-backup"), '>=', 3_000_000, 'size of a folder' );
 cmp_ok( dir_size("$dir/mnt/dietpi-backup"), '<', 3_200_000, ' ... in bytes' );
