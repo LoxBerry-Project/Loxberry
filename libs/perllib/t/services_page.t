@@ -161,6 +161,21 @@ setup(%console);
 save( 3, consoleenabled => 0 );
 is( slurp("$home/boot/firmware/cmdline.txt"), "root=PARTUUID=1 rootwait\n", 'console without enable_uart: console off' );
 is( slurp("$home/boot/firmware/config.txt"), "arm_64bit=1\n", 'console without enable_uart: config.txt is not changed' );
+for my $case (
+	[ 'ttyS0',                 'console=ttyS0,115200 console=tty1 root=PARTUUID=1 rootwait' ],
+	[ 'without a speed',       'console=serial0 console=tty1 root=PARTUUID=1 rootwait' ],
+	[ 'with parity and bits',  'console=serial0,115200n8 console=tty1 root=PARTUUID=1 rootwait' ],
+	[ 'at the end',            'console=tty1 root=PARTUUID=1 rootwait console=ttyS0,115200' ],
+	[ 'two in a row',          'console=serial0,115200 console=ttyS0,115200 console=tty1 root=PARTUUID=1 rootwait' ],
+	[ 'two in the middle',     'console=tty1 console=ttyAMA0,115200 console=ttyS0,115200 root=PARTUUID=1 rootwait' ],
+) {
+	my ( $name, $cmdline ) = @$case;
+	setup( config => "arm_64bit=1\n", cmdline => "$cmdline\n" );
+	ok( request(3) =~ /id="consoleenabled"[^>]*checked=/, "console $name: page shows it as on" );
+	save( 3, consoleenabled => 0 );
+	is( slurp("$home/boot/firmware/cmdline.txt"), "console=tty1 root=PARTUUID=1 rootwait\n", "console $name: off, the rest is kept" );
+	ok( request(3) !~ /id="consoleenabled"[^>]*checked=/, "console $name: page shows it as off" );
+}
 setup(%console);
 save( 3, serialenabled => 1 );
 like( slurp("$home/boot/firmware/config.txt"), qr/^enable_uart=1$/m, 'console without enable_uart: serial interface on' );
