@@ -58,9 +58,8 @@ class LBWeb
 		$headobj->param('LOAD_JQM',     ($is_plugin && !$nojqm) ? 1 : 0);
 
 		// Theme support — read Base.Theme from general.json (mirrors Web.pm logic)
-		LBSystem::read_generaljson();
-		global $cfg;
-		$theme = isset($cfg->Base->Theme) ? $cfg->Base->Theme : 'soft-rounded';
+		$generaljson = LBSystem::generaljson();
+		$theme = isset($generaljson->Base->Theme) ? $generaljson->Base->Theme : 'soft-rounded';
 		$_theme_map = array('classic' => 'classic-lb', 'modern' => 'soft-rounded', 'dark' => 'glass');
 		if (isset($_theme_map[$theme])) {
 			$theme = $_theme_map[$theme];
@@ -234,6 +233,11 @@ EOT;
 	{
 		global $lbpplugindir;
 		global $lbptemplatedir;
+		
+		// The page has no help: the caller shows the default text
+		if (empty($helptemplate)) {
+			return null;
+		}
 		
 		if(!empty($lbptemplatedir)) {
 			$templatedir = $lbptemplatedir;
@@ -484,7 +488,7 @@ EOT;
 			$dataicon = "action";
 		}
 	
-		return "<a data-role=\"button\" href=\"/admin/system/tools/logfile.cgi?logfile=${p['LOGFILE']}&package=${p['PACKAGE']}&name=${p['NAME']}&header=html&format=template\" target=\"_blank\" data-inline=\"true\" data-mini=\"${datamini}\" data-icon=\"${dataicon}\">${p['LABEL']}</a>\n";
+		return "<a data-role=\"button\" href=\"/admin/system/tools/logfile.cgi?logfile={$p['LOGFILE']}&package={$p['PACKAGE']}&name={$p['NAME']}&header=html&format=template\" target=\"_blank\" data-inline=\"true\" data-mini=\"{$datamini}\" data-icon=\"{$dataicon}\">{$p['LABEL']}</a>\n";
 			
 	}
 
@@ -496,7 +500,7 @@ EOT;
 		$p['PACKAGE'] = $lbpplugindir;
 	}
 	
-	return "/admin/system/logmanager.cgi?package=${p['PACKAGE']}&name=${p['NAME']}";
+	return "/admin/system/logmanager.cgi?package={$p['PACKAGE']}&name={$p['NAME']}";
 
 }
 
@@ -524,7 +528,7 @@ EOT;
 			$dataicon = "action";
 		}
 	
-		return "<a data-role=\"button\" href=\"/admin/system/logmanager.cgi?package=${p['PACKAGE']}&name=${p['NAME']}\" target=\"_blank\" data-inline=\"true\" data-mini=\"${datamini}\" data-icon=\"${dataicon}\">${p['LABEL']}</a>\n";
+		return "<a data-role=\"button\" href=\"/admin/system/logmanager.cgi?package={$p['PACKAGE']}&name={$p['NAME']}\" target=\"_blank\" data-inline=\"true\" data-mini=\"{$datamini}\" data-icon=\"{$dataicon}\">{$p['LABEL']}</a>\n";
 			
 	}
 	

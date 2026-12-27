@@ -26,6 +26,7 @@ use LoxBerry::System;
 use LoxBerry::Update;
 use File::Basename;
 use LoxBerry::System::PluginDB;
+use LoxBerry::System::PluginChecks;
 use LoxBerry::JSON;
 use LoxBerry::Log;
 use CGI;
@@ -116,7 +117,6 @@ my $chmodbin		= $bins->{CHMOD};
 my $chownbin		= $bins->{CHOWN};
 my $unzipbin		= $bins->{UNZIP};
 my $findbin		= $bins->{FIND};
-my $grepbin		= $bins->{GREP};
 my $dpkgbin		= $bins->{DPKG};
 my $dos2unix		= $bins->{DOS2UNIX};
 my $wgetbin		= $bins->{WGET};
@@ -274,6 +274,10 @@ sub install {
 	# Create status and logfile
 	$logfile = "/tmp/$tempfile.log";
 	$statusfile = "/tmp/$tempfile.status";
+
+	# Started from the WebUI, the logfile exists already and belongs to loxberry.
+	# root cannot append to it in /tmp (fs.protected_regular), so take it over.
+	chown 0, 0, $logfile if ($< == 0 && -f $logfile && !-l $logfile);
 
 	# Create Logfile with lib to have it in database
 	$log = LoxBerry::Log->new(
@@ -724,6 +728,10 @@ sub install {
 	if(!$plugin->{_isnew}) {
 		LOGINF "$LL{'INF_ISUPDATE'}";
 		$isupgrade = 1;
+		# Update the files under the name and folder the plugin was installed
+		# with - they differ from plugin.cfg if it was renamed at installation
+		$pname = $plugin->{name};
+		$pfolder = $plugin->{folder};
 		$plugin->{epoch_lastupdated} = time;
 		$statedata->{db_updated} = time;
 		$statedata->{last_plugin_update} = time;
@@ -749,7 +757,7 @@ sub install {
 		my @searchresult = LoxBerry::System::PluginDB->search(
 			name => $pname,
 			folder => $pfolder,
-			_condition => 'or'
+			_operator => 'or'
 		);
 		if(@searchresult) {
 			# Add 3 chars of md5 hash to pname and folder
@@ -759,7 +767,7 @@ sub install {
 			@searchresult = LoxBerry::System::PluginDB->search(
 				name => $pname,
 				folder => $pfolder,
-				_condition => 'or'
+				_operator => 'or'
 			);
 			if(@searchresult) {
 				# Also in use -> stop
@@ -806,36 +814,38 @@ sub install {
 	my @textfilelist = getTextFiles($tempfolder);
 
 	# Checking for hardcoded /opt/loxberry strings
+	# Skips documentation and data files (.md, .html, .txt, .dat, .log). Until
+	# now every file with an extension was skipped, because the exclude check
+	# was always true. Only a hint in the log for the plugin author; it does
+	# not end up in the warnings and sends no notification.
 	LOGINF "Checking for hardcoded paths to /opt/loxberry";
-	my @extensionExcludeList = ( ".md", ".html", ".txt", ".dat", ".log" );
-	my @searchfilelist;
-	foreach my $filename ( @textfilelist ) {
-		my $slashpos = rindex($filename, '/');
-		my $dotpos = rindex($filename, '.');
-		if($dotpos == -1 or $slashpos > $dotpos) {
-			push @searchfilelist, $filename;
-			next;
+	my @hcfiles = LoxBerry::System::PluginChecks::hardcoded_paths(\@textfilelist, $tempfolder);
+	if (@hcfiles) {
+		$chkhcpath = join("\n", @hcfiles);
+		LOGWARN $SL{'PLUGININSTALL.WARN_HARDCODEDPATHS'} . ($pmaintaineremail || $pauthoremail);
+		my $max = 20;
+		foreach my $file ( @hcfiles[0 .. ($#hcfiles < $max - 1 ? $#hcfiles : $max - 1)] ) {
+			LOGWARN "  $file";
 		}
-		my $ext = substr( $filename, $dotpos );
-		# print "Filename: $filename Extension: $ext\n";
-		next if ( !$ext or grep { "/$ext/" } @extensionExcludeList );
-		push @searchfilelist, $filename;
-	}
-
-	if(@searchfilelist) {
-		my $searchfilestring = join(' ', @searchfilelist);
-		$chkhcpath = `$grepbin -li '/opt/loxberry' $searchfilestring`;
-	}
-
-	if ($chkhcpath) {
-		$message = $SL{'PLUGININSTALL.WARN_HARDCODEDPATHS'} . ($pmaintaineremail || $pauthoremail);
-		LOGWARN $message;
-		LOGWARN $chkhcpath;
-		push(@warnings,"HARDCODED PATH'S: $message: $chkhcpath");
-
-
+		LOGWARN "  ... " . (scalar(@hcfiles) - $max) . " more" if (@hcfiles > $max);
 	} else {
 		LOGOK "No hardcoded paths to /opt/loxberry found";
+	}
+
+	# Checking for SysV init usage (/etc/init.d, update-rc.d, insserv, rc.local).
+	# Debian 14 (Forky) no longer starts SysV scripts (#1661). Only a hint in
+	# the log for the plugin author; it does not block the installation.
+	LOGINF "Checking for SysV init usage";
+	my @sysv = LoxBerry::System::PluginChecks::sysv_usage(\@textfilelist, $tempfolder);
+	if (@sysv) {
+		LOGWARN $LL{'WARN_SYSV'} . ($pmaintaineremail || $pauthoremail);
+		my $max = 20;
+		foreach my $hit ( @sysv[0 .. ($#sysv < $max - 1 ? $#sysv : $max - 1)] ) {
+			LOGWARN "  $hit->{file}:$hit->{line} ($hit->{what}): $hit->{text}";
+		}
+		LOGWARN "  ... " . (scalar(@sysv) - $max) . " more" if (@sysv > $max);
+	} else {
+		LOGOK "No SysV init usage found";
 	}
 
 	# Replacing Environment strings
@@ -1235,9 +1245,8 @@ sub install {
 	}
 
 	# Special apt file for different Debian major versions (e.g. bullseye, bookworm)
-	my $debian_version=`cat /etc/debian_version | cut -d '.' -f 1`;
-	chomp ($debian_version);
-	if ( $debian_version != "" && -e "$tempfolder/dpkg/apt$debian_version" ) {
+	my $debian_version = LoxBerry::Update::debian_major();
+	if ( $debian_version && -e "$tempfolder/dpkg/apt$debian_version" ) {
 		$aptfile="$tempfolder/dpkg/apt$debian_version";
 	}
 
@@ -1601,7 +1610,7 @@ sub purge_installation {
 	# 3. Run uninstall script (only on uninstall)
 	if( $pname and $option eq "all" ) {
 		# Executing uninstall script
-		if (my @files = glob("$lbhomedir/data/system/uninstall/$pname*")) {
+		if (my @files = plugin_scripts("$lbhomedir/data/system/uninstall")) {
 			LOGINF "$LL{'INF_START_UNINSTALL_EXE'}";
 			foreach my $file ( @files ) {
 				if (-f "$file" ) {
@@ -1632,13 +1641,15 @@ sub purge_installation {
 
 	if ($pname) {
 		# 4. Delete uninstall file
-		if (-f "$lbhomedir/data/system/uninstall/$pname") {
+		if (my @files = plugin_scripts("$lbhomedir/data/system/uninstall")) {
 			LOGINF "Deleting uninstall file...";
-			execute( command => "rm -fv $lbhomedir/data/system/uninstall/$pname* >> $logfile 2>&1" );
+			execute( command => "rm -fv @files >> $logfile 2>&1" );
 		}
 		# 5. Delete daemon
-		LOGINF "Deleting daemon...";
-		execute( command => "rm -fv $lbhomedir/system/daemons/plugins/$pname* >> $logfile 2>&1" );
+		if (my @files = plugin_scripts("$lbhomedir/system/daemons/plugins")) {
+			LOGINF "Deleting daemon...";
+			execute( command => "rm -fv @files >> $logfile 2>&1" );
+		}
 		# 6. Delete Sudoers
 		LOGINF "Deleting sudoers file";
 		execute( command => "rm -fv $lbhomedir/system/sudoers/$pname >> $logfile 2>&1" );
@@ -1678,6 +1689,29 @@ sub purge_installation {
 	}
 
 	return;
+
+}
+
+#####################################################
+# Daemon or uninstall scripts of this plugin
+#####################################################
+
+# The installer names the first script like the plugin and numbers further ones
+# (name, name1, name2). Matching "name*" would also catch every other plugin
+# whose name starts with the same characters (#1705).
+sub plugin_scripts {
+
+	my ($dir) = @_;
+
+	# "name2" can also be the script of another plugin with that name
+	my %others = map { $_->{PLUGINDB_NAME} => 1 } grep { defined $_->{PLUGINDB_NAME} } LoxBerry::System::get_plugins();
+	delete $others{$pname};
+
+	opendir( my $dh, $dir ) or return;
+	my @names = sort grep { /^\Q$pname\E\d*\z/ and !$others{$_} } readdir($dh);
+	closedir($dh);
+
+	return map { "$dir/$_" } @names;
 
 }
 
@@ -1955,7 +1989,11 @@ sub getTextFiles
 	{
 		$counter++;
 		my $bin_text = `file -b "$_"`;
-		push @textfiles, "$_" if ( index( "$bin_text", 'text' ) != -1 );
+		# Not every text file is called "text" by file(1): INI-style files with
+		# CRLF line endings, and from file 5.47 (Debian 14) also systemd units
+		# and SVG images (#1681)
+		push @textfiles, "$_"
+			if ( $bin_text =~ /text|Generic INItialization configuration|SVG Scalable Vector Graphics/ );
 		if( $counter%20 == 0 )
 		{
 			LOGINF "  " . scalar @textfiles . " textfiles found out of $counter files scanned...";
@@ -1976,6 +2014,7 @@ sub localphrases {
 
 	my %local_lang = (
 	FAIL_NOTIFY => "FAIL",
+	WARN_SYSV => "The plugin uses SysV init (/etc/init.d, update-rc.d, insserv or rc.local). Debian 14 (Forky) no longer starts SysV scripts, so these parts may stop working there. Please ask the plugin author to use a systemd unit instead: ",
 	WARN_NOTIFY => "WARNING",
 	ERR_NOTIFY => "ERROR",
 	ERR_NOFOLDER_OR_ZIP => "You have to specify a folder OR ZIP file with plugin data: folder=/path/to/folder OR file=/path/to/file.zip",

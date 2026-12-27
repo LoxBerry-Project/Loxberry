@@ -8,7 +8,7 @@ use Data::Dumper;
 use LoxBerry::Storage;
 use LoxBerry::JSON;
 
-my $version = "3.0.1.5";
+my $version = "3.0.1.6";
 
 my $dest_bootpart_size = 256; # /boot partition in MB
 
@@ -448,6 +448,7 @@ my $loop;
 my %chk_mounts;
 my $mountsok;
 my $sizefactor_used;
+my $image_unfinished = 0; # set while the image file is built - END deletes it then
 
 ATTEMPT: for my $attempt ( 0 .. $#sizefactors ) {
 my $factor = $sizefactors[$attempt];
@@ -458,6 +459,7 @@ if ($desttype eq "path") {
 	$targetsize_mb = int( ($required_space / 1024 / 1024) + 0.5 ); # rounded
 	$targetsize_b = int( ($required_space / 512) + 0.5 ) * 512; # rounded minus 1 byte and multiple of 512
 	#execute ( command => "dd if=/dev/zero of=$destpath bs=1 count=0 seek=" . $targetsize_mb . "MB", log => $log );
+	$image_unfinished = 1;
 	($rc) = execute ( command => "sudo -u loxberry dd if=/dev/zero of=$destpath bs=1 count=0 seek=" . $targetsize_b, log => $log );
 	if ($rc ne "0") {
 		LOGCRIT "Could not create Imagefile.";
@@ -513,17 +515,9 @@ if ($desttype eq "path") {
 LOGINF "Formatting fat32 boot partition (takes a second)";
 my $vfat_volid = $src_boot_uuid;
 $vfat_volid =~ s/-//g;  # mkfs.vfat -i expects no dash
-if ($vfat_volid) {
-	execute( command => "mkfs.vfat -F 32 -i $vfat_volid $destpath1", log => $log );
-} else {
-	execute( command => "mkfs.vfat -F 32 $destpath1", log => $log );
-}
+format_partition( "mkfs.vfat -F 32 " . ($vfat_volid ? "-i $vfat_volid " : ""), $destpath1 );
 LOGINF "Formatting ext4 data partition (takes a minute or two)";
-if ($src_root_uuid) {
-	execute( command => "mkfs.ext4 -U $src_root_uuid $destpath2", log => $log );
-} else {
-	execute( command => "mkfs.ext4 $destpath2", log => $log );
-}
+format_partition( "mkfs.ext4 " . ($src_root_uuid ? "-U $src_root_uuid " : ""), $destpath2 );
 
 # If partitions got re-mounted, unmount again
 # Unmount mounted destination partitions
@@ -547,10 +541,14 @@ if ($desttype eq "device") {
 );
 
 LOGINF "Creating temporary mounts for copying the data";
+my %mounted;
 for my $i ( 1..10 ) {
 	$mountsok = 1;
 	LOGINF "Checking mounts (try $i)";
 	foreach my $mountpoint ( keys %chk_mounts ) {
+		# Do not mount twice: Debian 13 stacks the mounts, the cleanup would leave
+		# some of them and the next backup stops with "Directory is not empty"
+		next if ($mounted{$mountpoint});
 		LOGINF "Mounting $mountpoint to $chk_mounts{$mountpoint}";
 		execute( command => "mount $chk_mounts{$mountpoint} $mountpoint", log => $log );
 		LOGDEB "Find mountpoint $mountpoint";
@@ -558,6 +556,8 @@ for my $i ( 1..10 ) {
 		if ( !defined $mnt or $mnt->{filesystems}[0]->{target} ne $mountpoint ) {
 			LOGDEB "Mount $mountpoint not ready at mountpoint " . $chk_mounts{$mountpoint};
 			$mountsok = 0;
+		} else {
+			$mounted{$mountpoint} = 1;
 		}
 	}
 	if( $mountsok ) {
@@ -614,6 +614,7 @@ if ($rc ne "0") {
 $sizefactor_used = $factor;
 last ATTEMPT;
 }
+$image_unfinished = 0;
 
 # Remember the size factor that worked as start of the next run (#1533)
 if ( $desttype eq "path" and defined $sizefactor_used
@@ -764,6 +765,10 @@ if ($desttype eq "path") {
 	rmdir "/media/test_loxberrybackup";
 }
 
+# The image itself is complete and checked by now. If only the compression
+# fails, the uncompressed image is kept and is still a valid backup.
+my $exitcode = $error ? 1 : 0;
+
 # Compress image
 if ( $desttype eq "path" && $compress ne "none" && $compress ne "" ) { 
 	my %imagedisk = LoxBerry::System::diskspaceinfo($destpath);
@@ -817,7 +822,7 @@ if ($desttype eq "path") {
 	execute ( command => "losetup -d $loop" );
 }
 
-exit (0);
+exit ($exitcode);
 	
 ##########
 # Subs 
@@ -853,6 +858,24 @@ sub findmnt
 #	print STDERR $output . "\n";
 
 	return $findmnt;
+}
+
+# Format a new partition. Right after it was created, its device node can be
+# missing for a moment, so wait for udev and try again.
+sub format_partition
+{
+	my ($mkfs, $partition) = @_;
+	my $tries = 5;
+	for my $try ( 1..$tries ) {
+		execute( command => "udevadm settle --timeout=10" );
+		my ($rc) = execute( command => $mkfs . $partition, log => $log, warn => "Formatting $partition failed (try $try of $tries)" );
+		return if ($rc eq "0");
+		sleep 2 if ($try < $tries);
+	}
+	LOGCRIT "Could not format $partition.";
+	$error++;
+	$notify .= " Could not format $partition.";
+	exit (1);
 }
 
 # Log disk space and inode usage of a mountpoint (diagnosis for failed copies)
@@ -901,6 +924,12 @@ sub is_folder_empty {
 
 # Always execute
 END {
+	local $?; # keep the exit code, the commands below overwrite it
+	# Never keep an unfinished image - it would count as the newest archive
+	if ($image_unfinished and -e $destpath) {
+		cleanup_attempt();
+		$notify .= " The unfinished image was deleted.";
+	}
 	notify('backup', 'clone_sd', $notify, $error) if ($notify);
 	LOGEND "Finished" if $log;
 }
