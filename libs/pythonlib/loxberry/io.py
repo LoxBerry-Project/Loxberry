@@ -65,24 +65,45 @@ def _response_text(resp):
 
 def mshttp_call(msnr, command):
     """Miniserver REST call. Returns (value, code, raw_response)."""
+    return _mshttp_call(msnr, command)[:3]
+
+
+def _not_connected(exc):
+    """True if a request failed before anything was sent to the Miniserver."""
+    import requests
+    import urllib3
+    if isinstance(exc, (requests.exceptions.ConnectTimeout,
+                        requests.exceptions.SSLError)):
+        return True
+    reason = getattr(exc.args[0], "reason", None) if exc.args else None
+    return isinstance(reason, urllib3.exceptions.NewConnectionError)
+
+
+def _mshttp_call(msnr, command):
+    """Like mshttp_call, with a fourth value: True if the request did not reach
+    the Miniserver (no connection, or HTTP 5xx). After a timeout of the answer
+    it is False, because the Miniserver may have accepted the request."""
     ms = _ms(msnr)
     if ms is None:
-        return (None, 601, None)
+        return (None, 601, None, True)
     url, auth = _split_url_credentials(ms["FullURI"])
     url += command
     try:
         import requests
         import urllib3
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+    except ImportError:
+        return (None, None, None, True)
+    try:
         resp = requests.get(url, auth=auth, timeout=1, verify=False)
-    except Exception:
-        return (None, None, None)
+    except Exception as exc:
+        return (None, None, None, _not_connected(exc))
     if resp.status_code < 200 or resp.status_code >= 300:
-        return (None, resp.status_code, None)
+        return (None, resp.status_code, None, resp.status_code >= 500)
     raw = _response_text(resp)
     mv = re.search(r'value="(.*?)"', raw)
     mc = re.search(r'Code="(.*?)"', raw)
-    return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw)
+    return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw, False)
 
 
 def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
@@ -173,18 +194,32 @@ def _send_result(response):
 
 def _mshttp_send(msnr, params):
     """Send the values. Returns (response, notreached): {name: True/None} and
-    the names that did not reach the Miniserver (no answer or HTTP 5xx). An
-    input the Miniserver does not know (404) is not in there."""
+    the names that did not reach the Miniserver, see _mshttp_call."""
     response = {}
     notreached = []
     for name, value in params.items():
         esc_n = urllib.parse.quote(str(name), safe="")
         esc_v = urllib.parse.quote(str(value), safe="")
-        _v, code, raw = mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
+        _v, code, _raw, failed = _mshttp_call(msnr, "/dev/sps/io/%s/%s" % (esc_n, esc_v))
         response[name] = True if str(code) == "200" else None
-        if raw is None and (code is None or int(code) >= 500):
+        if failed:
             notreached.append(name)
     return (response, notreached)
+
+
+def _mem_forget(memfile, sent, section=None):
+    """Remove values that were not sent, so that the next call sends them again.
+    Reads the file again: another process may have stored values meanwhile."""
+    from .json import LoxBerryJSON
+    with LoxBerryJSON() as memobj:
+        mem = memobj.open(filename=memfile, lockexclusive=True, locktimeout=5)
+        values = mem.get(section) if mem and section else mem
+        if not values:
+            return
+        for name, value in sent.items():
+            if name in values and str(values[name]) == str(value):
+                del values[name]
+        memobj.write()
 
 
 def mshttp_send_mem(msnr, params):
@@ -236,9 +271,7 @@ def mshttp_send_mem(msnr, params):
     response, notreached = _mshttp_send(msnr, newparams)
     if notreached:
         # Send these again with the next call, even if the value is unchanged
-        for name in notreached:
-            del mem[name]
-        memobj.write()
+        _mem_forget(memfile, {name: newparams[name] for name in notreached})
     return _send_result(response)
 
 
@@ -328,9 +361,7 @@ def msudp_send_mem(msnr, udpport, prefix, params):
     result = msudp_send(msnr, udpport, prefix, newparams)
     if not result:
         # Not sent: try again with the next call, even if the value is unchanged
-        for name in newparams:
-            del sect[name]
-        memobj.write()
+        _mem_forget(memfile, newparams, section)
     return result
 
 
