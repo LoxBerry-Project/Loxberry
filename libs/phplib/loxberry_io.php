@@ -218,10 +218,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 			// array_push($mem['Params'], $newparams);
 			//echo "AFTER:\n";
 			//echo var_dump($mem);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
+			_mem_write($memfile, $mem);
 			
 		}
 	} else {
@@ -229,6 +226,24 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	}
 	
 	return $udpres;
+}
+
+// _mem_write (internal)
+// Saves the memory of msudp_send_mem and mshttp_send_mem
+function _mem_write($memfile, $mem)
+{
+	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
+	// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
+	// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /run/shm
+	$fh = @fopen($memfile, 'r+') ?: fopen($memfile, 'w');
+	if($fh === false) {
+		return;
+	}
+	fwrite($fh, $jsonstr);
+	ftruncate($fh, strlen($jsonstr));
+	fclose($fh);
+	chown($memfile, "loxberry");
+	chgrp($memfile, "loxberry");
 }
 
 // mshttp_call
@@ -496,10 +511,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 				$mem['Params'] = array();
 			}
 			$mem['Params'] = array_merge($mem['Params'], $newparams);
-			$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
-			file_put_contents($memfile, $jsonstr);
-			chown($memfile, "loxberry");
-			chgrp($memfile, "loxberry");
+			_mem_write($memfile, $mem);
 		}
 	}
 	
