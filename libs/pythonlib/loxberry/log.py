@@ -318,9 +318,18 @@ class LBLog(object):
                     except OSError as exc:
                         self._file_error(exc)
             if self.stderr:
-                sys.stderr.write(string)
+                self._print(sys.stderr, string)
             if self.stdout:
-                sys.stdout.write(string)
+                self._print(sys.stdout, string)
+
+    @staticmethod
+    def _print(stream, string):
+        """Characters the output cannot encode must not stop the script."""
+        try:
+            stream.write(string)
+        except UnicodeEncodeError:
+            encoding = stream.encoding or "ascii"
+            stream.write(string.encode(encoding, "backslashreplace").decode(encoding))
 
     # ------------------------------------------------------------------
     # Severity methods
@@ -356,7 +365,7 @@ class LBLog(object):
     # ------------------------------------------------------------------
     def LOGSTART(self, s=""):
         with self._lock:
-            self._logstart(str(s))
+            self._logstart("" if s is None else str(s))
 
     def _logstart(self, s):
         # With nofile there may be no filename at all
@@ -402,7 +411,7 @@ class LBLog(object):
 
     def LOGEND(self, s=""):
         with self._lock:
-            self._logend(str(s))
+            self._logend("" if s is None else str(s))
 
     def _logend(self, s):
         if not system.is_enabled(self.nosession):

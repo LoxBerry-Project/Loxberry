@@ -162,6 +162,27 @@ def other_types():
     check("types: undecodable character", "\\udce4" in content("types"), True)
 
 
+def without_message():
+    log = new("none")
+    log.LOGSTART(None)
+    log.LOGEND(None)
+    check("LOGSTART(None), LOGEND(None): no text in the logfile", "None" in content("none"), False)
+    check("LOGEND(None): session is finished", "LOGENDISO" in session("none"), True)
+
+
+def output_encoding():
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="ascii", write_through=True)
+    with contextlib.redirect_stdout(out):
+        log = new("ascii", stdout=True)
+        log.LOGSTART("start")
+        log.INF("Küche \udce4")
+        log.LOGEND("end")
+    check("output without umlauts: characters are replaced",
+          b"<INFO> K\\xfcche \\udce4" in raw.getvalue(), True)
+    check("output without umlauts: logfile is complete", "Küche" in content("ascii"), True)
+
+
 def without_file():
     for nosession in (False, True):
         err = io.StringIO()
@@ -213,7 +234,8 @@ def database_damaged():
 
 
 for func in (threads, continue_session, dbkey_keeps_file, nosession, without_logend,
-             other_types, without_file, file_not_writable, database_locked, database_damaged):
+             other_types, without_message,
+             output_encoding, without_file, file_not_writable, database_locked, database_damaged):
     case(func)
 
 shutil.rmtree(HOME, ignore_errors=True)
