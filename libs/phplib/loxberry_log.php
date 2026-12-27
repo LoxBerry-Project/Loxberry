@@ -44,7 +44,9 @@ class intLog
 		}
 
 		if(!isset($this->params["loglevel"]) && isset($this->params["package"])) {
-			$this->params["loglevel"] = LBSystem::pluginloglevel($this->params["package"]);
+			# pluginloglevel() returns 0 (off) for a package that is no plugin, e.g. "core"
+			$plugin = LBSystem::plugindata($this->params["package"]);
+			$this->params["loglevel"] = isset($plugin["PLUGINDB_LOGLEVEL"]) ? $plugin["PLUGINDB_LOGLEVEL"] : null;
 		} else {
 			$this->params["loglevel_is_static"] = 1;
 		}
@@ -88,7 +90,10 @@ class intLog
 				if(empty($this->dbh)) {
 					$this->dbh = intLog::log_db_init_database();
 				}
-				$this->params["dbkey"] = intLog::log_db_query_id($this->dbh, $this);
+				# A given dbkey is already the right session
+				if(!isset($args["dbkey"])) {
+					$this->params["dbkey"] = intLog::log_db_query_id($this->dbh, $this);
+				}
 			}
 		}
 	}
@@ -344,7 +349,10 @@ class intLog
 			$this->params["LOGSTARTMESSAGE"] = $title;
 			if(!isset($this->params["nofile"]) && isset($this->params["dbkey"]) && isset($this->dbh) ) { 
 				$dbh = $this->dbh;
-				$dbh->exec("UPDATE logs_attr SET value = '" . $this->params["LOGSTARTMESSAGE"] . "' WHERE keyref = " . $this->params["dbkey"] . " AND attrib = 'LOGSTARTMESSAGE';");
+				$sth = $dbh->prepare("INSERT OR REPLACE INTO logs_attr (keyref, attrib, value) VALUES (:keyref, 'LOGSTARTMESSAGE', :value);");
+				$sth->bindValue(':keyref', $this->params["dbkey"], SQLITE3_INTEGER);
+				$sth->bindValue(':value', $title);
+				$sth->execute();
 			}
 		}
 		return $this->params["LOGSTARTMESSAGE"];
@@ -633,9 +641,9 @@ class intLog
 		if(!isset($dbh)) { error_log("log_db_query_id: dbh not defined\n"); return; }
 		
 		# Search filename
-		$qu = "SELECT LOGKEY FROM logs WHERE FILENAME LIKE '{$p->params["filename"]}' ORDER BY LOGSTART DESC LIMIT 1;"; 
-		// error_log("log_db_queryid: Query $qu\n");
-		$res = $dbh->QUERY($qu);
+		$sth = $dbh->prepare("SELECT LOGKEY FROM logs WHERE FILENAME = :filename ORDER BY LOGSTART DESC LIMIT 1;");
+		$sth->bindValue(':filename', $p->params["filename"]);
+		$res = $sth->execute();
 		$row = $res->fetchArray(SQLITE3_ASSOC);
 		if (!empty($row["LOGKEY"])) {
 			return $row["LOGKEY"];
@@ -723,8 +731,9 @@ class intLog
 		}
 		
 		# Search filename
-		$qu = "SELECT LOGKEY FROM logs WHERE FILENAME LIKE '{$p->params["filename"]}' LIMIT 1;"; 
-		$res = $dbh->QUERY($qu);
+		$sth = $dbh->prepare("SELECT LOGKEY FROM logs WHERE FILENAME = :filename LIMIT 1;");
+		$sth->bindValue(':filename', $p->params["filename"]);
+		$res = $sth->execute();
 		$row = $res->fetchArray(SQLITE3_ASSOC);
 		if (!empty($row["LOGKEY"])) {
 			// error_log("log_db_recreate_session: logkey exists, nothing to do");
@@ -1147,7 +1156,7 @@ function create_temp_logobject()
 {
 		global $stdLog;
 		global $lbpplugindir;
-		if (! defined($lbpplugindir)) {
+		if (empty($lbpplugindir)) {
 			$package = basename(__FILE__, '.php'); 
 		} else {
 			$package = $lbpplugindir;
@@ -1159,4 +1168,6 @@ function create_temp_logobject()
 			"nofile" => 1,
 			"addtime" => 1,
 		] );
+		// Plugins without log levels have -1, like Perl show everything then
+		if ($stdLog->loglevel < 0) { $stdLog->loglevel(7); }
 }

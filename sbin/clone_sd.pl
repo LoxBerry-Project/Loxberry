@@ -515,17 +515,9 @@ if ($desttype eq "path") {
 LOGINF "Formatting fat32 boot partition (takes a second)";
 my $vfat_volid = $src_boot_uuid;
 $vfat_volid =~ s/-//g;  # mkfs.vfat -i expects no dash
-if ($vfat_volid) {
-	execute( command => "mkfs.vfat -F 32 -i $vfat_volid $destpath1", log => $log );
-} else {
-	execute( command => "mkfs.vfat -F 32 $destpath1", log => $log );
-}
+format_partition( "mkfs.vfat -F 32 " . ($vfat_volid ? "-i $vfat_volid " : ""), $destpath1 );
 LOGINF "Formatting ext4 data partition (takes a minute or two)";
-if ($src_root_uuid) {
-	execute( command => "mkfs.ext4 -U $src_root_uuid $destpath2", log => $log );
-} else {
-	execute( command => "mkfs.ext4 $destpath2", log => $log );
-}
+format_partition( "mkfs.ext4 " . ($src_root_uuid ? "-U $src_root_uuid " : ""), $destpath2 );
 
 # If partitions got re-mounted, unmount again
 # Unmount mounted destination partitions
@@ -866,6 +858,24 @@ sub findmnt
 #	print STDERR $output . "\n";
 
 	return $findmnt;
+}
+
+# Format a new partition. Right after it was created, its device node can be
+# missing for a moment, so wait for udev and try again.
+sub format_partition
+{
+	my ($mkfs, $partition) = @_;
+	my $tries = 5;
+	for my $try ( 1..$tries ) {
+		execute( command => "udevadm settle --timeout=10" );
+		my ($rc) = execute( command => $mkfs . $partition, log => $log, warn => "Formatting $partition failed (try $try of $tries)" );
+		return if ($rc eq "0");
+		sleep 2 if ($try < $tries);
+	}
+	LOGCRIT "Could not format $partition.";
+	$error++;
+	$notify .= " Could not format $partition.";
+	exit (1);
 }
 
 # Log disk space and inode usage of a mountpoint (diagnosis for failed copies)
