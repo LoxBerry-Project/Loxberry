@@ -12,6 +12,8 @@ $LBIOVERSION = "3.0.1.1";
 function msudp_send($msnr, $udpport, $prefix, $params)
 {
 	global $udpsocket;
+	global $udp_delimiter;
+	$delimiter = $udp_delimiter ?? '=';
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -88,7 +90,7 @@ function msudp_send($msnr, $udpport, $prefix, $params)
 		// echo "Param: $param Value $value\n";
 		$parinline++;
 		$oldline = $line;
-		$line .= $param . $udp_delimiter . $value . ' ';
+		$line .= $param . $delimiter . $value . ' ';
 		// echo "Line: $line\n";
 		$currlen = strlen($prefix) + strlen($line);
 		if ($parinline == 1 && $currlen > 220) {
@@ -105,7 +107,7 @@ function msudp_send($msnr, $udpport, $prefix, $params)
 			if(!empty($udpresp)) {
 				$udperror = 1;
 			}
-			$line = $param . $udp_delimiter . $value . ' ';
+			$line = $param . $delimiter . $value . ' ';
 			$parinline = 1;
 		}
 	}
