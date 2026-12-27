@@ -7,8 +7,10 @@ use LoxBerry::Log;
 use Data::Dumper;
 use LoxBerry::Storage;
 use LoxBerry::JSON;
+use Cwd;
+use File::Temp;
 
-my $version = "3.0.1.6";
+my $version = "3.0.1.7";
 
 my $dest_bootpart_size = 256; # /boot partition in MB
 
@@ -155,6 +157,27 @@ if ( -e "/var/swap" ) {
 	$swap_alloc = $swapstat[12] * 512;
 }
 my $src_data = $src1_used - $swap_alloc;
+
+# Folders that are left out of the backup (#1746): Backup.Exclude in
+# general.json. Without this setting only the default folder of dietpi-backup
+# is left out. Not all of /mnt - DietPi keeps the data of its software (e.g.
+# databases) in /mnt/dietpi_userdata.
+my @excludes;
+my $exclude_file; # patterns for tar, deleted at the end of the script
+{
+	my $excfg = LoxBerry::JSON->new()->open( filename => "$lbsconfigdir/general.json", readonly => 1 );
+	my $list = ($excfg && $excfg->{Backup}) ? $excfg->{Backup}->{Exclude} : undef;
+	@excludes = exclude_dirs( ref($list) eq "ARRAY" ? @$list : "/mnt/dietpi-backup" );
+	$exclude_file = File::Temp->new();
+	foreach my $dir ( @excludes ) {
+		my $size = dir_size($dir);
+		LOGINF "Leaving out the content of $dir (" . LoxBerry::System::bytes_humanreadable($size) . ")";
+		$src_data -= $size;
+		print $exclude_file exclude_pattern($dir) . "\n";
+	}
+	close $exclude_file;
+	$src_data = 0 if ($src_data < 0);
+}
 
 # Size factor for the root partition of an image file (#1533): it gets
 # data x factor + 512 MiB (ext4 journal, inode tables). The old fixed 10 %
@@ -592,7 +615,7 @@ if ($rc ne "0") {
 }
 
 LOGINF "Copy data of root partition (this may take a long time... Please be patient.)";
-($rc) = execute( command => q{bash -c "set -o pipefail; cd /media/src2 && tar cSp --numeric-owner --warning='no-file-ignored' --exclude='swap' -f - . | (cd /media/dst2 && tar xSp -f - )"}, log => $log );
+($rc) = execute( command => q{bash -c "set -o pipefail; cd /media/src2 && tar cSp --numeric-owner --warning='no-file-ignored' --exclude='swap' --anchored --exclude-from='} . $exclude_file->filename . q{' -f - . | (cd /media/dst2 && tar xSp -f - )"}, log => $log );
 if ($rc ne "0") {
 	LOGERR "Copying the files from your root partition seems to failed. Your image/backup may be broken!";
 	log_df("/media/dst2");
@@ -888,6 +911,61 @@ sub log_df
 	chomp ($df_inodes);
 	LOGINF "Disk space usage of $mountpoint:\n$df_space";
 	LOGINF "Inode usage of $mountpoint:\n$df_inodes";
+}
+
+# Check the folders that should be left out of the backup (#1746). Returns the
+# real paths of those that can be left out, without folders inside of others.
+sub exclude_dirs
+{
+	my @dirs;
+	my $rootdev = (stat("/"))[0];
+	foreach my $entry ( my @list = @_ ) {
+		next if ( !defined $entry or ref($entry) or $entry eq "" );
+		if ( $entry !~ m{^/} or $entry =~ /[\r\n]/ ) {
+			LOGWARN "Cannot leave out $entry: this is not an absolute path.";
+			next;
+		}
+		utf8::downgrade( $entry, 1 ); # from JSON: the bytes of the file name, needed for umlauts
+		if ( !-d $entry ) {
+			LOGINF "$entry does not exist - nothing to leave out.";
+			next;
+		}
+		my $dir = Cwd::realpath($entry); # tar sees the real path, not a link
+		if ( !defined $dir or $dir =~ m{^/(?:(?:bin|boot|etc|lib\w*|opt|sbin|usr|var|var/lib))?$} or index( "$lbhomedir/", "$dir/" ) == 0 ) {
+			LOGWARN "Cannot leave out $entry: the restored system would not work without it.";
+			next;
+		}
+		if ( (stat($dir))[0] != $rootdev ) {
+			LOGINF "$entry is on another drive and not part of the backup anyway.";
+			next;
+		}
+		push @dirs, $dir;
+	}
+	my @result;
+	foreach my $dir ( sort @dirs ) {
+		next if ( grep { index( "$dir/", "$_/" ) == 0 } @result );
+		push @result, $dir;
+	}
+	return @result;
+}
+
+# Pattern for tar --anchored --exclude-from: the content of the folder, but not
+# the folder itself
+sub exclude_pattern
+{
+	my ($dir) = @_;
+	$dir =~ s/([\\*?\[\]])/\\$1/g;
+	return ".$dir/*";
+}
+
+# Used space of a folder in bytes, without other drives mounted in it
+sub dir_size
+{
+	my ($dir) = @_;
+	open( my $du, "-|", "du", "-s", "-x", "--block-size=1", "--", $dir ) or return 0;
+	my $line = <$du> // "";
+	close $du;
+	return $line =~ /^(\d+)/ ? $1 : 0;
 }
 
 # Size of the image file for a size factor (#1533): boot partition plus a
