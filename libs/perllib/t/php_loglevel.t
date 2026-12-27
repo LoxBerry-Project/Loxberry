@@ -142,6 +142,47 @@ is( status('LOGWARN("w"); $log->STATUS();'), 4, 'STATUS(): reading it keeps the 
 is( status('LOGWARN("w"); $log->STATUS(3);'), 3, 'STATUS(3) after a warning: 3' );
 is( status('LOGWARN("w"); $log->STATUS(6);'), 4, 'STATUS(6) after a warning: still 4' );
 is( status('LOGEMERG("e"); $log->STATUS(3);'), 0, 'STATUS(3) after an emergency: still 0' );
+is( status('$log->STATUS(""); $log->STATUS(3);'), 3, 'STATUS("") is ignored' );
+
+# A finished session cannot be continued with its dbkey. The script must go on,
+# without a new session and with the finished one unchanged.
+sub finished {
+	my ( $args, $code ) = @_;
+	unlink "$home/logs/other.log";
+	run( 'php', 'test.php', qq(<?php
+require_once "loxberry_log.php";
+function sessions() {
+	\$db = new SQLite3(LBHOMEDIR . "/log/system_tmpfs/logs_sqlite.dat");
+	\$all = [];
+	\$res = \$db->query("SELECT * FROM logs");
+	while (\$row = \$res->fetchArray(SQLITE3_NUM)) { \$all[] = \$row; }
+	\$db->close();
+	return json_encode(\$all);
+}
+\$log = LBLog::newLog(["package" => "core", "name" => "Test", "filename" => "$home/logs/test.log"]);
+LOGSTART("Start"); LOGEND("End");
+\$key = \$log->dbkey; \$before = sessions();
+// chown() warns if the test computer has no user loxberry
+set_error_handler(function (\$no, \$text) { if (strpos(\$text, "chown") !== 0) { echo "warning: \$text\n"; } return true; });
+\$log = LBLog::newLog([$args]);
+$code
+\$log = null; \$stdLog = null;
+echo sessions() === \$before ? "same sessions" : "changed sessions";
+) );
+	return content('stdout');
+}
+my %dbkey = (
+	'dbkey of a finished session'                 => '"dbkey" => $key',
+	'empty dbkey'                                 => '"dbkey" => ""',
+	'dbkey of a finished session with a filename' => qq("dbkey" => \$key, "filename" => "$home/logs/other.log"),
+);
+foreach my $case ( sort keys %dbkey ) {
+	foreach my $call ( '$log->CRIT("it burns");', '$log->ALERT("it burns");', '$log->EMERG("it burns");', '$log->ERR("an error");', '$log->LOGEND("End");' ) {
+		# LOGEND says "Object is not initialized." here
+		like( finished( $dbkey{$case}, $call ), qr/^(Object is not initialized\.)?same sessions$/, "$case: script goes on after $call" );
+		like( content('logs/other.log'), qr/^<(CRITICAL|ALERT|EMERGE)> it burns\n$/, "$case: $call is in the file" ) if $case =~ /filename/ and $call =~ /burns/;
+	}
+}
 
 # Bash scripts use the PHP library for the first and the last lines
 run( 'bash', 'test.sh', qq(. "$repo/libs/bashlib/loxberry_log.sh"

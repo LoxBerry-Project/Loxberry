@@ -174,7 +174,7 @@ class intLog
 		$this->params["logend_called"] = 1;
 		
 		// echo "LOGEND\n";
-		if(!isset($this->params["nofile"])) {
+		if(!isset($this->params["nofile"]) && $this->has_session_data()) {
 			// echo "Nofile not set\n";
 			if(!isset($this->dbh)) {
 				// echo "Init db\n";
@@ -318,7 +318,7 @@ class intLog
 	public function STATUS($severity = null)
 	{
 		// null < 4 is true in PHP, and "0" (emergency) is empty
-		if(isset($severity) and $severity >= 0 and $severity <=7 and ( !isset($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
+		if(is_numeric($severity) and $severity >= 0 and $severity <=7 and ( !isset($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
 			$this->params["STATUS"] = $severity;
 		}
 		return $this->STATUS;
@@ -351,8 +351,17 @@ class intLog
 		
 	}
 
+	// Without these values there is no session in the database. They are missing if
+	// the log was created with the dbkey of a session that cannot be continued
+	// (e.g. because it is finished).
+	private function has_session_data()
+	{
+		return isset($this->params["package"]) && isset($this->params["name"]) && isset($this->params["filename"]);
+	}
+
 	public function checkloglevel()
 	{
+		if (!isset($this->params["loglevel"])) { return; }
 		// DEBUG 
 		// echo "Is static: " . $this->params["loglevel_is_static"] . "\n";
 		// echo "plugindb_changed_time " . LBSystem::plugindb_changed_time() . "\n";
@@ -379,7 +388,7 @@ class intLog
 	// up to INFO, also if the log level is 0 (off)
 	private function raiseloglevel()
 	{
-		if ($this->params["loglevel"] < 6) {
+		if (!isset($this->params["loglevel"]) || $this->params["loglevel"] < 6) {
 			$this->params["loglevel"] = 6;
 			$this->params["loglevel_is_static"] = 1;
 		}
@@ -399,7 +408,7 @@ class intLog
 		
 		if (!empty($this->params["stdout"])) {fwrite(STDOUT,$msg . PHP_EOL);}
 		if (!empty($this->params["stderr"])) {fwrite(STDERR,$msg . PHP_EOL);}
-		if ($this->params["loglevel"] != 0 && !isset($this->params["nofile"]) && $this->params["filename"] != "") {file_put_contents($this->params["filename"], $msg . PHP_EOL, FILE_APPEND);}
+		if (!empty($this->params["loglevel"]) && !isset($this->params["nofile"]) && !empty($this->params["filename"])) {file_put_contents($this->params["filename"], $msg . PHP_EOL, FILE_APPEND);}
 	}
 
 	public function dbkey() 
@@ -731,6 +740,9 @@ class intLog
 			// error_log("log_db_recreate_session: dbkey not defined. Abort.");
 			return;
 		}
+		if(!$p->has_session_data()) {
+			return;
+		}
 		
 		# Search filename
 		$sth = $dbh->prepare("SELECT LOGKEY FROM logs WHERE FILENAME = :filename LIMIT 1;");
@@ -769,7 +781,7 @@ class intLog
 	{
 		// echo "__descruct called\n";
 		if( !isset($this->params["logend_called"]) && !isset($this->params["nofile"]) ) {
-			if( isset($this->params["dbkey"]) && isset($this->params["STATUS"]) ) {
+			if( !empty($this->params["dbkey"]) && isset($this->params["STATUS"]) ) {
 				if( !isset($this->dbh) ) {
 					$dbh = intLog::log_db_init_database();
 				} else {
