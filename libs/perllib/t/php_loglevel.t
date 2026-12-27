@@ -89,6 +89,60 @@ like( without_object('"minus"'), qr/^\S+ <ERROR> an error\n\S+ a detail\n$/, 'no
 like( without_object('"three"'), qr/^\S+ <ERROR> an error\n$/, 'no log object, plugin with level 3: only the error' );
 is( without_object('"off"'), '', 'no log object, plugin with level 0: nothing' );
 
+# Critical messages are always written, and everything after them up to INFO
+sub severe {
+	my ( $function, $level ) = @_;
+	unlink "$home/logs/test.log";
+	my $err = run( 'php', 'test.php', qq(<?php
+require_once "loxberry_log.php";
+\$log = LBLog::newLog(["package" => "core", "name" => "Test", "filename" => "$home/logs/test.log", "loglevel" => $level]);
+LOGSTART("Start"); LOGWARN("before"); $function("it burns"); LOGINF("after"); LOGDEB("a detail"); LOGEND("End");
+echo \$log->ATTENTIONMESSAGES;
+) );
+	diag($err) if $err ne '';
+	return content('logs/test.log');
+}
+my %tag = ( LOGCRIT => 'CRITICAL', LOGALERT => 'ALERT', LOGEMERG => 'EMERGE' );
+foreach my $function ( sort keys %tag ) {
+	foreach my $level ( 0, 1, 3 ) {
+		$log = severe( $function, $level );
+		like( $log, qr/<$tag{$function}> it burns\n<INFO> after\n<LOGEND> End\n/, "$function with level $level: written, also what follows" );
+		unlike( $log, qr/before|a detail/, "$function with level $level: no warning before, no debug message after" );
+	}
+	like( content('stdout'), qr/^<$tag{$function}> it burns$/m, "$function: name of the severity in the attention messages" );
+}
+like( severe( 'LOGCRIT', 7 ), qr/before\n.*it burns\n.*after\n.*a detail\n/s, 'LOGCRIT with level 7: debug messages stay' );
+
+# The level stays, also if the plugin database changes afterwards
+unlink "$home/logs/test.log";
+run( 'php', 'test.php', qq(<?php
+require_once "loxberry_log.php";
+\$log = LBLog::newLog(["package" => "off", "name" => "Test", "filename" => "$home/logs/test.log"]);
+LOGSTART("Start"); LOGCRIT("it burns");
+touch(PLUGINDATABASE, time() + 100); \$plugindb_timestamp = 0;
+LOGINF("after"); LOGEND("End");
+) );
+like( content('logs/test.log'), qr/<CRITICAL> it burns\n<INFO> after\n/, 'plugin with level 0: still written after a change of the plugin database' );
+
+# STATUS() returns the worst severity and does not change it
+sub status {
+	my ($code) = @_;
+	my $err = run( 'php', 'test.php', qq(<?php
+require_once "loxberry_log.php";
+\$log = LBLog::newLog(["package" => "core", "name" => "Test", "filename" => "$home/logs/test.log"]);
+$code
+echo json_encode(\$log->STATUS());
+) );
+	diag($err) if $err ne '';
+	( my $out = content('stdout') ) =~ s/"//g;
+	return $out;
+}
+is( status(''), 'null', 'STATUS(): null before the first message' );
+is( status('LOGWARN("w"); $log->STATUS();'), 4, 'STATUS(): reading it keeps the status' );
+is( status('LOGWARN("w"); $log->STATUS(3);'), 3, 'STATUS(3) after a warning: 3' );
+is( status('LOGWARN("w"); $log->STATUS(6);'), 4, 'STATUS(6) after a warning: still 4' );
+is( status('LOGEMERG("e"); $log->STATUS(3);'), 0, 'STATUS(3) after an emergency: still 0' );
+
 # Bash scripts use the PHP library for the first and the last lines
 run( 'bash', 'test.sh', qq(. "$repo/libs/bashlib/loxberry_log.sh"
 PACKAGE=core\nNAME=Test\nFILENAME=$home/logs/bash.log\nLOGLEVEL=7

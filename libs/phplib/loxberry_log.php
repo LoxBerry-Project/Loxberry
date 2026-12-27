@@ -270,6 +270,7 @@ class intLog
 	public function CRIT($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
 		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<CRITICAL>", $msg);
@@ -278,17 +279,14 @@ class intLog
 			$this->params["STATUS"] = 2;
 		}
 
-		if ($this->loglevel > 1)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<CRITICAL> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<CRITICAL> $msg");
 	}
 
 	public function ALERT($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
 		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<ALERT>", $msg);
@@ -297,39 +295,33 @@ class intLog
 			$this->params["STATUS"] = 1;
 		}
 
-		if ($this->loglevel > 0)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<ALERT> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<ALERT> $msg");
 	}
 
 	public function EMERG($msg)
 	{
 		$this->checkloglevel();
+		$this->raiseloglevel();
 		
 		// Collect all messages from severity warning and above
-		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<EMERG>", $msg);
+		$this->params["ATTENTIONMESSAGES"] = $this->collectAttentionmessages("<EMERGE>", $msg);
 		
 		if(!isset($this->params["STATUS"]) || $this->params["STATUS"] > 0) {
 			$this->params["STATUS"] = "0";
 		}
 
-		if ($this->loglevel >= 0)
-		{
-	  	if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
-			$this->writelog("$currtime<EMERG> $msg");
-			if ($this->params["loglevel"] < 6) {$this->params["loglevel"] = 6;}
-		}
+		if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
+		$this->writelog("$currtime<EMERGE> $msg");
 	}
 	
 	public function STATUS($severity = null)
 	{
-		if($severity >= 0 and $severity <=7 and ( empty($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
+		// null < 4 is true in PHP, and "0" (emergency) is empty
+		if(isset($severity) and $severity >= 0 and $severity <=7 and ( !isset($this->params["STATUS"]) or $severity < $this->params["STATUS"])) {
 			$this->params["STATUS"] = $severity;
 		}
-		return $this->params["STATUS"];
+		return $this->STATUS;
 		
 	}
 
@@ -382,6 +374,16 @@ class intLog
 		}
 	}
 	
+	
+	// Like in Perl, a critical message is always written, and everything after it
+	// up to INFO, also if the log level is 0 (off)
+	private function raiseloglevel()
+	{
+		if ($this->params["loglevel"] < 6) {
+			$this->params["loglevel"] = 6;
+			$this->params["loglevel_is_static"] = 1;
+		}
+	}
 	
 	public function writelog($msg) {
 		
