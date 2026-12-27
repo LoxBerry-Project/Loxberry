@@ -139,6 +139,18 @@ LOGINF "Installing the autofs map of the network shares into /etc...";
 }
 
 # ---------------------------------------------------------------------------
+# Network shares: additional mount options per server (#1609)
+#
+# The new autofs map (installed into /etc above) reads the options from
+# system/samba/mountoptions/<server>. system/ is excluded from rsync, so the
+# folder is created here.
+# ---------------------------------------------------------------------------
+LOGINF "Creating the folder for additional mount options of the network shares...";
+execute( command => "mkdir -p $lbhomedir/system/samba/mountoptions", log => $log );
+execute( command => "chown loxberry:loxberry $lbhomedir/system/samba/mountoptions", log => $log );
+LOGINF "If you added mount options to auto.smb by hand, please set them in the web interface (Network Shares).";
+
+# ---------------------------------------------------------------------------
 # Keep the /dev/shm files of user loxberry (#1608)
 #
 # loxberry is a normal user for logind (uid >= 1000). With RemoveIPC=yes

@@ -52,7 +52,13 @@ our $param_a="";
 ##########################################################################
 
 # Version of this script
-my $version = "2.0.2.1";
+my $version = "4.0.1.9";
+
+# Additional mount options that can be set for a server. The same list is in
+# system/autofs/auto.smb, which checks the options again before mounting.
+my $mountopt_switches = 'noserverino|serverino|nounix|nobrl|mapchars|nomapchars|mapposix|nomapposix|noperm|seal|hard|soft|nosharesock';
+my $mountopt_values = 'vers=(1\.0|2\.0|2\.1|3|3\.0|3\.02|3\.1\.1)|cache=(strict|loose|none)|sec=(ntlmssp|ntlmsspi|krb5|krb5i|none)|(actimeo|rsize|wsize|echo_interval)=[0-9]{1,10}|iocharset=[a-z0-9_-]{1,32}';
+my $mountoptdir = "$lbhomedir/system/samba/mountoptions";
 
 # my $jsonobj = LoxBerry::System::General->new();
 # our $cfg = $jsonobj->open();
@@ -112,6 +118,10 @@ password=$password
 EOF
         close (F);
 
+	# Additional mount options
+	my @rejected = save_mountoptions($file, $cgi->param("mountoptions") // "");
+	$maintemplate->param("MOUNTOPTIONS_REJECTED", join(", ", @rejected)) if (@rejected);
+
 	system('ln', '-f', '-s', "/media/$type/$file", "$lbhomedir/system/storage/$type/$file");
 
 	# Check read state
@@ -151,6 +161,7 @@ if ($param_a eq "del") {
 		check_server($server, $type, 1);
 		unlink("$lbhomedir/system/storage/$type/$server");
 		unlink("$lbhomedir/system/samba/credentials/$server");
+		save_mountoptions($server, "");
 		$maintemplate->param("DEL", 1);
 	}
 
@@ -219,6 +230,7 @@ if ( !$param_a && !$cgi->param("saveformdata") ) {
 	# Get all Network shares
 	my @netshares = LoxBerry::Storage::get_netshares(0, 1);
 	my @netservers = LoxBerry::Storage::get_netservers();
+	$_->{NETSERVER_MOUNTOPTIONS} = read_mountoptions($_->{NETSERVER_SERVER}) foreach (@netservers);
 	if (-e "$lbhomedir/log/system_tmpfs/netshare_debug.log" ) {
 		$maintemplate->param("DEBUGLOGEXISTS", 1);
 	}
@@ -251,6 +263,65 @@ undef $maintemplate;
 LoxBerry::Web::lbfooter();
 
 exit;
+
+##########################################################################
+# Additional mount options of a server
+##########################################################################
+
+# File with the options (one line, separated by commas), undef if the server
+# name cannot be used as a file name
+sub mountoptions_file
+{
+	my ($server) = @_;
+	return undef if (!defined $server || $server !~ /\A[A-Za-z0-9_:\x80-\xff][A-Za-z0-9._:%\x80-\xff-]*\z/);
+	return "$mountoptdir/$server";
+}
+
+# Returns the allowed and the rejected options as two array references
+sub check_mountoptions
+{
+	my ($options) = @_;
+	my (@allowed, @rejected, %seen);
+	foreach my $option (grep { $_ ne "" } split(/[\s,]+/, $options)) {
+		next if ($seen{lc($option)}++);
+		if (lc($option) =~ /\A(?:$mountopt_switches|$mountopt_values)\z/) {
+			push(@allowed, lc($option));
+		} else {
+			push(@rejected, $option);
+		}
+	}
+	return (\@allowed, \@rejected);
+}
+
+sub read_mountoptions
+{
+	my $file = mountoptions_file(shift);
+	return "" if (!$file || !-e $file);
+	open(my $fh, "<", $file) or return "";
+	my $line = <$fh> // "";
+	close($fh);
+	my ($allowed) = check_mountoptions($line);
+	return join(", ", @$allowed);
+}
+
+# Saves the allowed options, without options the file is removed.
+# Returns the options that were not saved.
+sub save_mountoptions
+{
+	my ($server, $options) = @_;
+	my ($allowed, $rejected) = check_mountoptions($options);
+	my $file = mountoptions_file($server);
+	return (@$allowed, @$rejected) if (!$file);
+	unlink($file);
+	return @$rejected if (!@$allowed);
+	mkdir($mountoptdir) if (!-d $mountoptdir);
+	my $fh;
+	if (!open($fh, ">", $file) || !print($fh join(",", @$allowed) . "\n") || !close($fh)) {
+		print STDERR "Cannot write $file: $!\n";
+		return (@$allowed, @$rejected);
+	}
+	return @$rejected;
+}
 
 ##########################################################################
 # Server name and share type become part of file names. New entries: host
