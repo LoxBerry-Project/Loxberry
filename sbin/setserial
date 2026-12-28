@@ -44,7 +44,7 @@ en_console)
 		if [ -e /proc/device-tree/aliases/serial0 ]; then
 			sed -i $CMDLINE -e "s/console=ttyAMA0/console=serial0/"
 		fi
-	elif ! grep -q "console=ttyAMA0" $CMDLINE && ! grep -q "console=serial0" $CMDLINE ; then
+	elif ! grep -Eq "console=(serial0|ttyS0)" $CMDLINE ; then
 		if [ -e /proc/device-tree/aliases/serial0 ]; then
 			sed -i $CMDLINE -e "s/root=/console=serial0,115200 root=/"
 		else
@@ -55,8 +55,9 @@ en_console)
 ;;
 
 dis_console)
-    sed -i $CMDLINE -e "s/console=ttyAMA0,[0-9]\+ //"
-    sed -i $CMDLINE -e "s/console=serial0,[0-9]\+ //"
+	# All serial consoles the page shows as on, with or without a speed, at any place of the line
+	SERIAL='console=(ttyAMA0|serial0|ttyS0)(,[^[:space:]]*)?'
+	sed -i -E -e ':a' -e "s/^$SERIAL([[:space:]]+|\$)//;ta" -e "s/[[:space:]]+$SERIAL([[:space:]]|\$)/\3/;ta" $CMDLINE
 ;;
 
 en_uart)
@@ -69,7 +70,7 @@ dis_uart)
 
 *)
 
-	echo "Usage: $0 [en_serial|dis_serial|en_sonsole|dis_console]" >&2
+	echo "Usage: $0 [en_uart|dis_uart|en_console|dis_console]" >&2
 	exit 3
 	;;
 
