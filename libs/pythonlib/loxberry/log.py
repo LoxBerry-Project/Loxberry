@@ -55,6 +55,14 @@ def _notifydbfile():
     return "%s/notifications_sqlite.dat" % system.lbsdatadir
 
 
+def _db_text(value):
+    """Text for SQLite, which only takes valid UTF-8. A character that cannot be
+    encoded (e.g. from a file name) is replaced, as in the logfile."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    return value
+
+
 def _chown_loxberry(path):
     try:
         import pwd
@@ -438,7 +446,7 @@ class LBLog(object):
         logfile is still written and the script goes on."""
         try:
             return func()
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, UnicodeError) as exc:
             if _DEBUG:
                 print("log database: %s" % exc)
             try:
@@ -489,7 +497,7 @@ class LBLog(object):
             return None
         row = self._dbh.execute(
             "SELECT LOGKEY FROM logs WHERE FILENAME = ? ORDER BY LOGSTART DESC LIMIT 1;",
-            (self.filename,)).fetchone()
+            (_db_text(self.filename),)).fetchone()
         return row[0] if row else None
 
     def _log_db_logstart(self):
@@ -502,7 +510,7 @@ class LBLog(object):
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         cur = self._dbh.execute(
             "INSERT INTO logs (PACKAGE, NAME, FILENAME, LOGSTART, LASTMODIFIED) VALUES (?, ?, ?, ?, ?);",
-            (self.package, self.name, self.filename, now, now))
+            (_db_text(self.package), _db_text(self.name), _db_text(self.filename), now, now))
         key = cur.lastrowid
         self._store_attrs(key)
         self._dbh.commit()
@@ -534,7 +542,7 @@ class LBLog(object):
                 continue
             self._dbh.execute(
                 "INSERT OR REPLACE INTO logs_attr (keyref, attrib, value) VALUES (?, ?, ?);",
-                (key, attrib, str(value)))
+                (key, attrib, _db_text(str(value))))
 
     def _recreate_session(self):
         """Re-insert the session row if it disappeared (tmpfs was cleared)."""
@@ -548,7 +556,8 @@ class LBLog(object):
         self._dbh.execute(
             "INSERT INTO logs (PACKAGE, NAME, FILENAME, LOGSTART, LASTMODIFIED, LOGKEY) "
             "VALUES (?, ?, ?, ?, ?, ?);",
-            (self.package, self.name, self.filename, now, now, self.dbkey))
+            (_db_text(self.package), _db_text(self.name), _db_text(self.filename),
+             now, now, self.dbkey))
         self._store_attrs(self.dbkey)
         self._dbh.commit()
 
@@ -659,14 +668,14 @@ def _notify_insert(dbh, p):
     message = _strip_html(str(p["MESSAGE"]))
     cur = dbh.execute(
         "INSERT INTO notifications (PACKAGE, NAME, MESSAGE, SEVERITY) VALUES (?, ?, ?, ?);",
-        (p["PACKAGE"], p["NAME"], message, p["SEVERITY"]))
+        (_db_text(p["PACKAGE"]), _db_text(p["NAME"]), _db_text(message), p["SEVERITY"]))
     key = cur.lastrowid
     for attrib, value in p.items():
         if attrib in ("PACKAGE", "NAME", "MESSAGE", "SEVERITY"):
             continue
         dbh.execute(
             "INSERT INTO notifications_attr (keyref, attrib, value) VALUES (?, ?, ?);",
-            (key, attrib, str(value)))
+            (key, attrib, _db_text(str(value))))
     dbh.commit()
     return "Success"
 

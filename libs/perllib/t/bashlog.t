@@ -85,4 +85,20 @@ like( content("$home/logs/two.log"), qr/Second\n.*to two\n.*End two\n/s, 'two lo
 # Without a file
 is( bash(qq{NAME=nofile\nNOFILE=1\nLOGLEVEL=7\nLOGSTART "Start"\nLOGINF "Working"}), "<INFO> Working\n", 'NOFILE writes to stdout' );
 
+# Critical messages are written at every level and raise the level, like in the other languages (#1758)
+my %severe = ( LOGCRIT => [ 'CRITICAL', 2 ], LOGALERT => [ 'ALERT', 1 ], LOGEMERGE => [ 'EMERGE', 0 ] );
+for my $function ( sort keys %severe ) {
+	my ( $tag, $status ) = @{ $severe{$function} };
+	for my $level ( 0 .. 2, 7 ) {
+		$file = "$home/logs/$function$level.log";
+		$out  = bash(qq{NAME=$function$level\nFILENAME=$file\nLOGLEVEL=$level\nLOGSTART "Start"\nLOGINF "before"\n$function "severe"\nLOGINF "after"\necho "\${ARRLOGS[1.status]}"\nLOGEND "End"});
+		like( content($file), qr/^<\Q$tag\E> severe\n<INFO> after\n/m, "$function at level $level: written, level is raised" );
+		is( $out, "$status\n", "$function at level $level: status" );
+		is( scalar( content($file) =~ /before/ ) || 0, $level == 7 ? 1 : 0, "$function at level $level: other messages before it are filtered" );
+	}
+}
+$file = "$home/logs/error1.log";
+bash(qq{NAME=error1\nFILENAME=$file\nLOGLEVEL=1\nLOGSTART "Start"\nLOGERR "error"\nLOGEND "End"});
+unlike( content($file), qr/<ERROR>/, 'LOGERR at level 1 is still filtered' );
+
 done_testing();
