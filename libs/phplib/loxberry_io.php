@@ -238,7 +238,16 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 // Saves the memory of msudp_send_mem and mshttp_send_mem
 function _mem_write($memfile, $mem)
 {
-	file_put_contents($memfile, json_encode( $mem, JSON_PRETTY_PRINT, 20));
+	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
+	// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
+	// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /run/shm
+	$fh = @fopen($memfile, 'r+') ?: fopen($memfile, 'w');
+	if($fh === false) {
+		return;
+	}
+	fwrite($fh, $jsonstr);
+	ftruncate($fh, strlen($jsonstr));
+	fclose($fh);
 	chown($memfile, "loxberry");
 	chgrp($memfile, "loxberry");
 }

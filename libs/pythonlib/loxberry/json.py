@@ -114,7 +114,7 @@ class LoxBerryJSON(object):
         """Open the file for reading and lock it. None if there is no lock."""
         if self.lockexclusive and not self.readonly:
             try:
-                fd = os.open(self.filename, os.O_RDWR | os.O_CREAT, 0o666)
+                fd = self._open_rw()
                 fh = os.fdopen(fd, "r+", encoding="utf-8")
             except PermissionError:
                 fh = open(self.filename, "r", encoding="utf-8")
@@ -126,6 +126,18 @@ class LoxBerryJSON(object):
                 fh.close()
                 return None
         return fh
+
+    def _open_rw(self):
+        """Open the file for reading and writing, create it if it is missing.
+
+        An existing file is opened without O_CREAT, like LoxBerry::JSON does.
+        With O_CREAT the kernel (fs.protected_regular) refuses root to open a
+        file of loxberry in a sticky directory like /run/shm or /tmp.
+        """
+        try:
+            return os.open(self.filename, os.O_RDWR)
+        except FileNotFoundError:
+            return os.open(self.filename, os.O_RDWR | os.O_CREAT, 0o666)
 
     def close(self):
         """Release the lock of lockexclusive. Does not write."""
@@ -157,14 +169,14 @@ class LoxBerryJSON(object):
                 return None
             return self._written(new_content)
 
-        # Open read-write without truncating (O_RDWR|O_CREAT), NOT mode "w":
+        # Open read-write without truncating (see _open_rw), NOT mode "w":
         # "w" empties the file the moment it is opened - before the lock is
         # held. While a competing writer holds the lock the file therefore
         # sits at 0 bytes, and it stays empty for good if this process dies
         # in that window. Truncate after writing instead. Mode 0o666 lets the
         # umask decide, exactly as open(..., "w") did.
         try:
-            fd = os.open(self.filename, os.O_RDWR | os.O_CREAT, 0o666)
+            fd = self._open_rw()
         except OSError:
             return None
         try:
