@@ -147,6 +147,7 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/msudp_mem_{$msnr}_{$udpport}.json";
+	$mem_changed = false;
 	
 	if(empty($udpport) || $udpport > 65535) {
 		error_log("UDP port $udpport invalid or not defined\n");
@@ -183,10 +184,14 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 		$mem['Main']['lastMSRebootCheck'] = time();
 		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
@@ -214,15 +219,16 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 			if(!isset($mem[$prefixsection])) {
 				$mem[$prefixsection] = array();
 			}
-			$mem[$prefixsection] = array_merge($mem[$prefixsection], $newparams);
-			// array_push($mem['Params'], $newparams);
-			//echo "AFTER:\n";
-			//echo var_dump($mem);
-			_mem_write($memfile, $mem);
-			
+			// array_replace keeps numeric names, array_merge would renumber them
+			$mem[$prefixsection] = array_replace($mem[$prefixsection], $newparams);
+			$mem_changed = true;
 		}
 	} else {
 		$udpres = "cached";
+	}
+	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
 	}
 	
 	return $udpres;
@@ -247,12 +253,22 @@ function _mem_write($memfile, $mem)
 }
 
 // mshttp_call
+// Returns: array( $value, $code, $resp )
 function mshttp_call($msnr, $command) 
+{
+	return array_slice(_mshttp_call($msnr, $command), 0, 3);
+}
+
+// _mshttp_call (internal)
+// Like mshttp_call, with a fourth element: true if the request did not reach the
+// Miniserver (no connection, or HTTP 5xx).
+// $connecttimeout is the longest time in seconds to wait for the connection
+function _mshttp_call($msnr, $command, $connecttimeout = null)
 {
 	$ms = LBSystem::get_miniservers();
 	if (!isset($ms[$msnr])) {
 		error_log("Miniserver $msnr not defined\n");
-		return array (null, 601, null);
+		return array (null, 601, null, true);
 	}
 	
 	$FullURI = $ms[$msnr]['FullURI'];
@@ -264,14 +280,19 @@ function mshttp_call($msnr, $command)
 	curl_setopt($ch, CURLOPT_HEADER, false);
 	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
 	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+	if($connecttimeout) {
+		curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $connecttimeout);
+	}
 	$resp = curl_exec($ch);
 	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+	// Still 0 if there was no connection, so nothing was sent
+	$pretransfer = curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
 	unset($ch);
 	
 	if($curl_code != 200) {	
    // echo "Errors occured\n";
 		error_log("mshttp_call: Error fetching $url: HTTP $curl_code");
-		return array (null, 500, null);
+		return array (null, 500, null, $curl_code >= 500 || ($curl_code == 0 && $pretransfer == 0));
 	}
 	
 	preg_match ( '/value\=\"(.*?)\"/' , $resp, $matches );
@@ -279,7 +300,7 @@ function mshttp_call($msnr, $command)
 	preg_match ( '/Code\=\"(.*?)\"/' , $resp, $matches );
 	$code = $matches[1];
 
-	return array ($value, $code, $resp);
+	return array ($value, $code, $resp, false);
 
 }
 
@@ -422,16 +443,7 @@ function mshttp_send($msnr, $inputs, $value = null)
 		$input_was_string = true;
 	}
 	
-	foreach ($inputs as $input => $val) {
-		// echo "Sending param: $input = $val \n";
-		list($respvalue, $respcode) = mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val)); 
-		// echo "Responseval: $respvalue Respcode: $respcode\n";
-		if($respcode == 200) {
-			$response[$input] = $respvalue;
-		} else {
-			$response[$input] = null;
-		}
-	}
+	list($response) = _mshttp_send($msnr, $inputs);
 	
 	if (isset($input_was_string)) {
 		
@@ -441,6 +453,31 @@ function mshttp_send($msnr, $inputs, $value = null)
 	}
 }
 
+// _mshttp_send (internal)
+// Returns: array( $response, $notreached )
+//   $response   Response value of every input, null if it failed
+//   $notreached Names that did not reach the Miniserver, see _mshttp_call
+function _mshttp_send($msnr, $inputs, $connecttimeout = null)
+{
+	$response = null;
+	$notreached = array();
+	
+	foreach ($inputs as $input => $val) {
+		// echo "Sending param: $input = $val \n";
+		$result = _mshttp_call($msnr, '/dev/sps/io/' . rawurlencode($input) . '/' . rawurlencode($val), $connecttimeout); 
+		if($result[1] == 200) {
+			$response[$input] = $result[0];
+		} else {
+			$response[$input] = null;
+			if( $result[3] ) {
+				$notreached[] = $input;
+			}
+		}
+	}
+	
+	return array($response, $notreached);
+}
+
 // mshttp_send_mem
 function mshttp_send_mem($msnr, $params, $value = null)
 {
@@ -448,6 +485,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	global $mem_sendall;
 	
 	$memfile = "/run/shm/mshttp_mem_{$msnr}.json";
+	$mem_changed = false;
 	
 	if(file_exists($memfile)) {
 		// echo "Read file\n";
@@ -468,12 +506,16 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	if ( empty($mem['Main']['lastMSRebootCheck']) || $mem['Main']['lastMSRebootCheck'] < (time()-300)) {
 		// Check if Miniserver was rebooted after 5 minutes
 		$mem['Main']['lastMSRebootCheck'] = time();
-		list($newtxp, $code) = mshttp_call($msnr, "/dev/lan/txp");
+		list($newtxp, $code) = _mshttp_call($msnr, "/dev/lan/txp", 1);
 		// echo "newtxp: $newtxp Code: $code\n";
-		if($code == "200" && ( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP']) ) {
-			$mem_sendall = 1;
+		if($code == "200") {
+			if( !isset($mem['Main']['MSTXP']) || $newtxp < $mem['Main']['MSTXP'] ) {
+				$mem_sendall = 1;
+			}
+			// Always keep the latest value, otherwise the next reboot is not recognized
 			$mem['Main']['MSTXP'] = $newtxp;
 		}
+		$mem_changed = true;
 	}
 	//echo "mem_sendall: $mem_sendall\n";
 	
@@ -505,14 +547,21 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	}
 	
 	if(!empty($newparams)) {
-		$httpres = mshttp_send($msnr, $newparams);
-		if ($httpres != null) {
-			if(!isset($mem['Params'])) {
-				$mem['Params'] = array();
-			}
-			$mem['Params'] = array_merge($mem['Params'], $newparams);
-			_mem_write($memfile, $mem);
+		list($httpres, $notreached) = _mshttp_send($msnr, $newparams, 1);
+		if(!isset($mem['Params'])) {
+			$mem['Params'] = array();
 		}
+		// array_replace keeps numeric names, array_merge would renumber them
+		$mem['Params'] = array_replace($mem['Params'], $newparams);
+		// Send these again with the next call, even if the value is unchanged
+		foreach ($notreached as $param) {
+			unset($mem['Params'][$param]);
+		}
+		$mem_changed = true;
+	}
+	
+	if($mem_changed) {
+		_mem_write($memfile, $mem);
 	}
 	
 	// We need to generate a response for all values if it came from ram
