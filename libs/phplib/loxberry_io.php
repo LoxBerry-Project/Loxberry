@@ -658,7 +658,9 @@ function mqtt_set($topic, $content, $retain=false)
 		return;
 	}
 	error_log("mqtt_set-> $topic -> $content (retain " . (!empty($retain) ? "true" : "false") . ")");
-	$lbmqtt_object->set($topic, $content, $retain);
+	if( $lbmqtt_object->set($topic, $content, $retain) === false ) {
+		return;
+	}
 	return $topic;
 }
 
@@ -692,6 +694,7 @@ function mqtt_get(...$args)
 class lbmqtt
 {
 	private $topicvalues = array();
+	private $connect_failed = 0;
 	
 	public function __construct($mqttcreds)
 	{
@@ -719,25 +722,49 @@ class lbmqtt
 		}
 	}
 	
+	// Connects again after a pause (the broker closes idle connections) or a restart of the broker
+	private function _ready()
+	{
+		if ($this->mqtt->connected()) {
+			return true;
+		}
+		if (time() - $this->connect_failed < 10) {
+			return false;	// do not wait for the broker with every value
+		}
+		if (@$this->mqtt->connect(true, NULL, $this->mqttcreds['brokeruser'], $this->mqttcreds['brokerpass'])) {
+			return true;
+		}
+		error_log("MQTT ({$this->mqttcreds['brokerhost']}) not reachable, values are not sent");
+		$this->connect_failed = time();
+		return false;
+	}
+
 	private function _send($topic, $content, $retain=false) 
 	{
+		if (!$this->_ready()) {
+			return false;
+		}
 		$this->mqtt->publish( $topic, $content, 0, $retain);
+		return true;
 	}
 	public function set($topic, $content, $retain=false) 
 	{
-		$this->_send($topic, $content, $retain);
+		return $this->_send($topic, $content, $retain);
 	}
 	public function publish($topic, $content) 
 	{
-		$this->_send($topic, $content, false);
+		return $this->_send($topic, $content, false);
 	}
 	public function retain($topic, $content) 
 	{
-		$this->_send($topic, $content, true);
+		return $this->_send($topic, $content, true);
 	}
 	
 	public function get($topic, $timeout_msecs = 250) {
 		// $topics[$topic] = array("qos" => 0, "function" => '_procmsg');
+		if (!$this->_ready()) {
+			return null;
+		}
 		$topics[$topic] = array("qos" => 0, "function" => array( $this, '_procmsg') );
 		$this->mqtt->subscribe( $topics, 0 );
 		

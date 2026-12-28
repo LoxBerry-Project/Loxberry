@@ -3,6 +3,8 @@ package Net::MQTT::Simple;
 # This version is modified for LoxBerry. The _send function contains a
 # Time::HiRes::sleep(0.01) as Mosquitto drops connection on rapid publish
 # https://github.com/Juerd/Net-MQTT-Simple/issues/11
+# The _publish function connects again if nothing was sent for a while, as the
+# broker has closed the connection then.
 
 use strict;
 use warnings;
@@ -13,7 +15,7 @@ use Socket ();
 use Time::HiRes;
 
 our $SENDDELAY = 0.017;
-our $VERSION = '1.32-4LB';
+our $VERSION = '1.32-5LB';
 
 # Please note that these are not documented and are subject to change:
 our $KEEPALIVE_INTERVAL = 60;
@@ -351,6 +353,11 @@ sub _publish {
         warn "Wide character in $method at $file line $line.\n";
         utf8::encode($message);
     };
+
+    # The broker closes the connection after 1.5 x keepalive. Only tick() sends
+    # pings, and a write to a closed connection is lost without an error.
+    $self->_drop_connection
+        if $self->{last_send} and time() - $self->{last_send} > 1.25 * $KEEPALIVE_INTERVAL;
 
     $self->_send(
         ($retain ? "\x31" : "\x30")
