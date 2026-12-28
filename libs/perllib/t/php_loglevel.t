@@ -18,8 +18,8 @@ copy( "$repo/libs/bashlib/initlog.php", "$home/libs/bashlib/initlog.php" ) or di
 chmod( 0755, "$home/libs/bashlib/initlog.php" );
 put( 'php/lb.ini', "include_path=$repo/libs/phplib\ndisplay_errors=0\nlog_errors=0\n" );
 
-# Plugins with the log levels error, off, "no log levels" and without an entry
-my %level = ( three => '"loglevel":"3",', off => '"loglevel":"0",', minus => '"loglevel":"-1",', none => '' );
+# Plugins with the log levels debug, error, off, "no log levels" and without an entry
+my %level = ( seven => '"loglevel":"7",', three => '"loglevel":"3",', off => '"loglevel":"0",', minus => '"loglevel":"-1",', none => '' );
 put( 'data/system/plugindatabase.json', '{"plugins":{' . join( ',', map {
 	qq("$_":{"md5":"$_","name":"$_","folder":"$_","title":"$_",$level{$_}"version":"1.0.0","author_name":"Test","author_email":"test\@example.org"})
 } sort keys %level ) . '}}' );
@@ -182,6 +182,24 @@ foreach my $case ( sort keys %dbkey ) {
 		like( finished( $dbkey{$case}, $call ), qr/^(Object is not initialized\.)?same sessions$/, "$case: script goes on after $call" );
 		like( content('logs/other.log'), qr/^<(CRITICAL|ALERT|EMERGE)> it burns\n$/, "$case: $call is in the file" ) if $case =~ /filename/ and $call =~ /burns/;
 	}
+}
+
+# Without a loglevel parameter the level of the plugin applies there too
+foreach my $key ( '$key', '""' ) {
+	my $args = qq("name" => "Test", "filename" => "$home/logs/other.log", "dbkey" => $key);
+	my $code = '$log->INF("info"); $log->ERR("an error"); $log->LOGEND("End");';
+	my $file = qr/^<INFO> info\n<ERROR> an error\n<LOGEND> End\n<LOGEND> .* TASK FINISHED\n$/;
+
+	unlike( finished( qq("package" => "seven", $args), $code ), qr/warning:/, "dbkey $key, plugin with level 7: no PHP warning" );
+	like( content('logs/other.log'), $file, "dbkey $key, plugin with level 7: everything is in the file" );
+	unlike( finished( $args, qq(\$lbpplugindir = "seven"; $code) ), qr/warning:/, "dbkey $key, in the plugin without package: no PHP warning" );
+	like( content('logs/other.log'), $file, "dbkey $key, in the plugin without package: everything is in the file" );
+	finished( qq("package" => "three", $args), $code );
+	like( content('logs/other.log'), qr/^<ERROR> an error\n<LOGEND> End\n/, "dbkey $key, plugin with level 3: only the error" );
+	finished( qq("package" => "off", $args), $code );
+	is( content('logs/other.log'), '', "dbkey $key, plugin with level 0: nothing" );
+	finished( qq("package" => "seven", $args), '$log->CRIT("it burns"); $log->DEB("a detail");' );
+	like( content('logs/other.log'), qr/^<CRITICAL> it burns\na detail\n$/, "dbkey $key, plugin with level 7: debug messages after CRIT stay" );
 }
 
 # Bash scripts use the PHP library for the first and the last lines

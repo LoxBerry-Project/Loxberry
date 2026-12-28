@@ -361,7 +361,6 @@ class intLog
 
 	public function checkloglevel()
 	{
-		if (!isset($this->params["loglevel"])) { return; }
 		// DEBUG 
 		// echo "Is static: " . $this->params["loglevel_is_static"] . "\n";
 		// echo "plugindb_changed_time " . LBSystem::plugindb_changed_time() . "\n";
@@ -372,10 +371,12 @@ class intLog
 		if ( empty($this->params["loglevel_is_static"]) && ( empty($this->params["_plugindb_timestamp"] ) or LBSystem::plugindb_changed_time() != $this->params["_plugindb_timestamp"] ) ) {
 			// error_log("Next poll cycle");
 			$this->params["_plugindb_timestamp"] = LBSystem::plugindb_changed_time();
-			$newloglevel = LBSystem::pluginloglevel($this->params["package"]);
-			if( isset($newloglevel) && $newloglevel >= 0 && $newloglevel <= 7 && $newloglevel != $this->params["loglevel"] ) {
-				$oldloglevel = $this->params["loglevel"];
+			// package and loglevel can be missing if newLog was called with the dbkey of a finished session
+			$newloglevel = LBSystem::pluginloglevel($this->params["package"] ?? "");
+			$oldloglevel = $this->params["loglevel"] ?? null;
+			if( isset($newloglevel) && $newloglevel >= 0 && $newloglevel <= 7 && $newloglevel != $oldloglevel ) {
 				$this->params["loglevel"] = $newloglevel;
+				if (!isset($oldloglevel)) { return; }
 				// error_log("<INFO> User changed loglevel from $oldloglevel to $newloglevel");
 				if (isset($this->params["addtime"])) {$currtime=currtime('hrtimehires') . ' ';} else {$currtime="";}
 				$this->writelog("$currtime<INFO> User changed loglevel from $oldloglevel to $newloglevel");
