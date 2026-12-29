@@ -151,10 +151,15 @@ class LBLog(object):
         # Continue the session of another process. Its logfile must never be
         # deleted, therefore always append.
         if self.dbkey and not self.nofile:
-            self.append = True
             self._dbh = _log_db_init()
-            if not self._db(self._log_db_load_session) and not self.filename:
-                raise ValueError("No open log session with dbkey %s" % self.dbkey)
+            if self._db(self._log_db_load_session) or self.filename:
+                self.append = True
+            else:
+                # Finished or unknown session: the script must go on, with a
+                # new logfile
+                sys.stderr.write("LBLog: No open log session with dbkey %s, "
+                                 "starting a new log\n" % self.dbkey)
+                self.dbkey = None
 
         if system.is_enabled(self.nosession):
             self.append = True
