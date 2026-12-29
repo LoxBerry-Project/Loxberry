@@ -233,9 +233,49 @@ def database_damaged():
     check("database damaged: line is in the logfile", "still logged" in content("damaged"), True)
 
 
+def not_utf8():
+    """Python returns a file name that is not valid UTF-8 with a lone surrogate (#1757)"""
+    text = os.fsdecode(b"file_\xfc.txt")
+    shown = "file_\\udcfc.txt"
+
+    log = new("surrogate")
+    log.LOGSTART(text)
+    other = sqlite3.connect(DBFILE, timeout=0.1)
+    other.execute("BEGIN IMMEDIATE;")       # fails if LBLog left a transaction open
+    other.rollback()
+    log.ERR(text)
+    log.LOGEND(text)
+    other.execute("BEGIN IMMEDIATE;")
+    other.rollback()
+    other.close()
+    found = session("surrogate")
+    check("not UTF-8: LOGSTART", found.get("LOGSTARTMESSAGE"), shown)
+    check("not UTF-8: LOGEND", found.get("LOGENDMESSAGE"), shown)
+    check("not UTF-8: ERR", found.get("ATTENTIONMESSAGES"), "<ERROR> " + shown)
+    check("not UTF-8: lines in the logfile", content("surrogate").count(shown), 3)
+
+    log = new("valid")
+    log.LOGSTART("Gr\u00fc\u00dfe \U0001f600")
+    log.LOGEND("end")
+    check("valid UTF-8 is not changed", session("valid").get("LOGSTARTMESSAGE"), "Gr\u00fc\u00dfe \U0001f600")
+
+    if sys.platform != "win32":
+        log = new("name", filename=os.fsdecode(os.fsencode(HOME) + b"/log/file_\xfc.log"))
+        log.LOGSTART("start")
+        log.LOGEND("end")
+        # get_logs hides it without nofilter: there is no file with the replaced name
+        found = loglib.get_logs("test", "name", nofilter=True) or [{}]
+        check("not UTF-8: file name", found[0].get("LOGENDMESSAGE"), "end")
+
+    os.makedirs(HOME + "/data/system", exist_ok=True)
+    loglib.notify("test", "surrogate", text)
+    check("not UTF-8: notification",
+          [n.get("MESSAGE") for n in loglib.get_notifications("test", "surrogate") or []], [shown])
+
+
 for func in (threads, continue_session, dbkey_keeps_file, nosession, without_logend,
              other_types, without_message,
-             output_encoding, without_file, file_not_writable, database_locked, database_damaged):
+             output_encoding, not_utf8, without_file, file_not_writable, database_locked, database_damaged):
     case(func)
 
 shutil.rmtree(HOME, ignore_errors=True)

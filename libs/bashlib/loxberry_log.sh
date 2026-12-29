@@ -50,7 +50,8 @@ function LOGERR {
 }
 function LOGCRIT {
 	loadvariables
-	if [ "$pLOGLEVEL" -gt 1 ]
+	# Critical messages are written at every level, as in Perl, PHP and Python
+	if [ "$pLOGLEVEL" -ge 0 ]
 	then
 		if [ -n "$pADDTIME" ];then CURRTIME=$(date +"%H:%M:%S ");else CURRTIME=""; fi
 		WRITE "$CURRTIME<CRITICAL> $@"
@@ -60,13 +61,13 @@ function LOGCRIT {
 }
 function LOGALERT {
 	loadvariables
-	if [ "$pLOGLEVEL" -gt 0 ]
+	if [ "$pLOGLEVEL" -ge 0 ]
 	then
 		if [ -n "$pADDTIME" ];then CURRTIME=$(date +"%H:%M:%S ");else CURRTIME=""; fi
 		WRITE "$CURRTIME<ALERT> $@"
 		if [ "$pLOGLEVEL" -lt 6 ];then ARRLOGS["$ACTIVELOG.loglevel"]=6; fi
-		if [ "$pSTATUS" -gt 1 ];then ARRLOGS["$ACTIVELOG.status"]=1; fi
 	fi
+	if [ "$pSTATUS" -gt 1 ];then ARRLOGS["$ACTIVELOG.status"]=1; fi
 }
 function LOGEMERGE {
 	loadvariables
