@@ -56,7 +56,9 @@ my $mqtt_data_received = 0;
 
 # The finder shows what the broker holds (retained) plus what is published live.
 # Per topic: p = last payload, t = last live publish or value change,
-# r = time the broker last confirmed a retained message (0/undef = not retained).
+# r = time the broker last confirmed a retained message (0/undef = not retained),
+# u = 1 if the value is only known as retained: it was published at an unknown time
+# before t (missing as soon as a live publish was seen).
 # It never writes to the broker.
 my $replay_quiet_secs = 5;                  # retained replay is over after this much silence
 my $verify_interval_secs = 7*24*60*60;      # re-read the broker's retained store this often
@@ -188,6 +190,7 @@ sub received
 		$replayseen{$topic} = 1;
 		if( !defined $sendhash{$topic}{p} or $sendhash{$topic}{p} ne $message ) {
 			$sendhash{$topic}{t} = $now;
+			$sendhash{$topic}{u} = 1;
 		}
 		$sendhash{$topic}{p} = $message;
 		$sendhash{$topic}{r} = $now;
@@ -197,6 +200,7 @@ sub received
 	# Live publish
 	$sendhash{$topic}{p} = $message;
 	$sendhash{$topic}{t} = $now;
+	delete $sendhash{$topic}{u};
 	
 }
 
@@ -365,6 +369,7 @@ sub restore_data
 		my $e = $data->{incoming}->{$topic};
 		next if ref $e ne 'HASH' or !defined $e->{p};
 		$sendhash{$topic} = { p => $e->{p}, t => $e->{t} // 0, r => $e->{r} // 0 };
+		$sendhash{$topic}{u} = 1 if $e->{u};
 	}
 	$restored_broker = $data->{broker};
 	LOGOK "Restored " . scalar(keys %sendhash) . " topics from $datafile";
