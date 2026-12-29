@@ -29,6 +29,7 @@ from __future__ import annotations
 import glob
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -243,7 +244,10 @@ class LBLog(object):
                 return
             # A logfile created by root belongs to loxberry, so that
             # log_maint.pl (runs as loxberry) can gzip and truncate it (#1612)
-            if os.geteuid() == 0:
+            # Not in a sticky directory like /tmp: there, root could not open the
+            # file again (fs.protected_regular), like LoxBerry::Log
+            if os.geteuid() == 0 and not (os.stat(
+                    os.path.dirname(self.filename) or ".").st_mode & stat.S_ISVTX):
                 _chown_loxberry(self.filename)
 
     def _file_error(self, exc):

@@ -205,6 +205,34 @@ def file_not_writable():
     check("logfile not writable: reported once", err.getvalue().count("cannot write"), 1)
 
 
+def sticky_directory():
+    """A log of root in a directory like /tmp stays writable for root: it cannot
+    open a file of another user there (fs.protected_regular)"""
+    if sys.platform == "win32" or os.geteuid() != 0:
+        print("skip sticky directory: needs root")
+        return
+    folder = HOME + "/sticky"
+    os.mkdir(folder)
+    os.chmod(folder, 0o1777)
+    chown = loglib._chown_loxberry
+    # A test machine has no user loxberry, any other user will do
+    loglib._chown_loxberry = lambda file: os.chown(file, 65534, 65534)
+    try:
+        log = new("sticky", filename=folder + "/sticky.log")
+        with contextlib.redirect_stderr(io.StringIO()):
+            log.LOGSTART("start")
+            log.INF("one")
+            log.ERR("two")
+            log.LOGEND("end")
+    finally:
+        loglib._chown_loxberry = chown
+    with open(folder + "/sticky.log", encoding="utf-8") as fh:
+        text = fh.read()
+    check("sticky directory: all lines are written",
+          [s in text for s in ("<INFO> one", "<ERROR> two", "TASK FINISHED")], [True] * 3)
+    check("sticky directory: file stays with root", os.stat(folder + "/sticky.log").st_uid, 0)
+
+
 def database_locked():
     log = new("locked")
     log.LOGSTART("start")
@@ -275,7 +303,7 @@ def not_utf8():
 
 for func in (threads, continue_session, dbkey_keeps_file, nosession, without_logend,
              other_types, without_message,
-             output_encoding, not_utf8, without_file, file_not_writable, database_locked, database_damaged):
+             output_encoding, not_utf8, without_file, file_not_writable, sticky_directory, database_locked, database_damaged):
     case(func)
 
 shutil.rmtree(HOME, ignore_errors=True)
