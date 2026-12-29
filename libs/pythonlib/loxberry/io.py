@@ -260,7 +260,10 @@ def mshttp_send_mem(msnr, params):
 
     newparams = {}
     for name, value in params.items():
-        if str(mem.get(name)) != str(value) or sendall:
+        # "Main" holds the time stamps: an input with this name is always sent
+        if name == "Main":
+            newparams[name] = value
+        elif str(mem.get(name)) != str(value) or sendall:
             newparams[name] = value
             mem[name] = value
 
