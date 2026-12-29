@@ -520,7 +520,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	//echo "mem_sendall: $mem_sendall\n";
 	
 	if( $mem_sendall <> 0 ) {
-		$mem['Params'] = Null;
+		$mem = array( 'Main' => $mem['Main'] );
 		$mem['Main']['timestamp'] = time();
 		$mem_sendall = 0;
 	}
@@ -538,8 +538,10 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	
 	$newparams = array();
 	
+	// The values are next to Main, as in Perl, Python and the MQTT Gateway: all use the same file.
+	// An input with the name Main cannot be remembered and is always sent.
 	foreach ($params as $param => $value) {
-		if( !isset($mem['Params'][$param]) || $mem['Params'][$param] !== $value ) {
+		if( $param === 'Main' || !isset($mem[$param]) || $mem[$param] !== $value ) {
 			// Param has changed
 			// echo "Param changed: $param = $value\n";
 			$newparams[$param] = $value;
@@ -548,14 +550,16 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	
 	if(!empty($newparams)) {
 		list($httpres, $notreached) = _mshttp_send($msnr, $newparams, 1);
-		if(!isset($mem['Params'])) {
-			$mem['Params'] = array();
-		}
-		// array_replace keeps numeric names, array_merge would renumber them
-		$mem['Params'] = array_replace($mem['Params'], $newparams);
-		// Send these again with the next call, even if the value is unchanged
-		foreach ($notreached as $param) {
-			unset($mem['Params'][$param]);
+		foreach ($newparams as $param => $value) {
+			if( $param === 'Main' ) {
+				continue;
+			}
+			if( in_array($param, $notreached, true) ) {
+				// Send it again with the next call, even if the value is unchanged
+				unset($mem[$param]);
+			} else {
+				$mem[$param] = $value;
+			}
 		}
 		$mem_changed = true;
 	}
@@ -566,7 +570,7 @@ function mshttp_send_mem($msnr, $params, $value = null)
 	
 	// We need to generate a response for all values if it came from ram
 	foreach ($params as $param => $value) {
-		if(isset($mem['Params'][$param])) {
+		if($param !== 'Main' && isset($mem[$param])) {
 			$httpres[$param] = $value;
 		}
 	}
