@@ -113,9 +113,29 @@ def continue_session():
     check("dbkey: session is finished", "LOGENDISO" in session("session"), True)
     try:
         LBLog(dbkey=first.get_dbkey())
-        check("dbkey: finished session is refused", "accepted", "ValueError")
+        check("dbkey: no package and no open session is refused", "accepted", "ValueError")
     except ValueError:
-        check("dbkey: finished session is refused", "ValueError", "ValueError")
+        check("dbkey: no package and no open session is refused", "ValueError", "ValueError")
+
+    # A finished or unknown session must not stop the script: it gets a new logfile
+    old = content("session")
+    for what, key in (("finished", first.get_dbkey()), ("unknown", 999999)):
+        folder = "%s/log/%s" % (HOME, what)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            third = LBLog(name="after", package="test", dbkey=key, logdir=folder, loglevel=7)
+            third.ERR("after the end")
+        files = os.listdir(folder) if os.path.isdir(folder) else []
+        check("dbkey %s: new logfile" % what, len(files), 1)
+        with open(third.get_filename(), encoding="utf-8") as fh:
+            check("dbkey %s: line is written" % what, "after the end" in fh.read(), True)
+        check("dbkey %s: reported" % what, "No open log session" in err.getvalue(), True)
+        third.LOGSTART("again")
+        check("dbkey %s: LOGSTART opens a new session" % what,
+              third.get_dbkey() not in (None, key), True)
+        third.LOGEND("end")
+    check("dbkey: old logfile is not changed", content("session"), old)
+    check("dbkey: old session is not changed", session("session").get("STATUS"), "4")
 
 
 def dbkey_keeps_file():
