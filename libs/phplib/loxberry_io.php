@@ -238,7 +238,9 @@ function msudp_send_mem($msnr, $udpport, $prefix, $params)
 // Saves the memory of msudp_send_mem and mshttp_send_mem
 function _mem_write($memfile, $mem)
 {
-	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT, 20);
+	// Umlauts as UTF-8, not as \u00e4: Perl would write such a character back as Latin-1,
+	// and Python cannot read that
+	$jsonstr = json_encode( $mem, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE, 20);
 	// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
 	// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /run/shm
 	$fh = @fopen($memfile, 'r+') ?: fopen($memfile, 'w');

@@ -229,10 +229,11 @@ sub mshttp_send_mem
 
 	# Build new delta parameter list
 	for (my $pidx = 0; $pidx < @params; $pidx+=2) {
-			
-		if (! exists $memhash->{$params[$pidx]} or $memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
+		# "Main" holds the time stamps: an input with this name is always sent
+		my $ismain = $params[$pidx] eq 'Main';
+		if ($ismain or ! exists $memhash->{$params[$pidx]} or $memhash->{$params[$pidx]} ne $params[$pidx+1] or $mem_sendall == 1) {
 			push(@newparams, $params[$pidx], $params[$pidx+1]);
-			$memhash->{$params[$pidx]} = $params[$pidx+1];
+			$memhash->{$params[$pidx]} = $params[$pidx+1] if (! $ismain);
 		}	
 	}
 	
@@ -241,7 +242,7 @@ sub mshttp_send_mem
 	if (@newparams) {
 		my ($response, $notreached) = _mshttp_send($msnr, @newparams);
 		# Send these again with the next call, even if the value is unchanged
-		delete $memhash->{$_} for (@$notreached);
+		delete $memhash->{$_} for (grep { $_ ne 'Main' } @$notreached);
 		return %$response if (@newparams > 2);
 		return $response->{$newparams[0]};
 	} else {

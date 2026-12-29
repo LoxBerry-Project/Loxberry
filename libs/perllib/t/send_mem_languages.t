@@ -149,5 +149,39 @@ write_file( "$shm/mshttp_mem_1.json", encode_json($mem) );
 is( received( 'http', 'PHP', 'Old', 'on' ), 'on', 'after an hour: value is sent again' );
 is_deeply( [ sort keys %{ decode_json( read_file("$shm/mshttp_mem_1.json") ) } ], [ 'Main', 'Old' ], 'after an hour: old entries are gone' );
 
+# The edge cases of #1761
+# MQTT Gateway V1: a value that did not reach the Miniserver is sent again
+forget();
+is( received( 'http', 'Gateway', 'Down', 'on' ), 'on', 'Gateway, HTTP 503: is sent' );
+is( received( 'http', 'Gateway', 'Down', 'on' ), 'on', 'Gateway, HTTP 503: is sent again' );
+is( received( 'http', 'PHP', 'Down', 'on' ), 'on', 'Gateway, HTTP 503: PHP sends it too' );
+
+# An input with the name "Main" is always sent and does not replace the time stamps
+for my $lang ( sort keys %{ $code{http} } ) {
+	forget();
+	is( received( 'http', $lang, 'Main', 'on' ), 'on', "$lang, input \"Main\": is sent" );
+	is( received( 'http', $lang, 'Main', 'on' ), 'on', "$lang, input \"Main\": is always sent" );
+	is( ref( decode_json( read_file("$shm/mshttp_mem_1.json") )->{Main} ), 'HASH', "$lang, input \"Main\": time stamps are kept" );
+}
+
+# Umlauts in the name: the file stays valid UTF-8, so that Python can read it
+my $name = "Z\xc3\xa4hler";
+for my $type ( sort keys %code ) {
+	forget();
+	my @sent;
+	for my $lang ( 'PHP', 'Perl', ( $code{$type}{Python} ? 'Python' : () ) ) {
+		write_file( $httplog, '' );
+		open( my $olderr, '>&', \*STDERR ) or die $!;
+		open( STDERR, '>>', "$home/stderr.log" ) or die $!;
+		push @sent, system( $code{$type}{$lang}->( $name, 'on' ) );
+		open( STDERR, '>&', $olderr ) or die $!;
+	}
+	is_deeply( \@sent, [ (0) x @sent ], "$type, umlaut in the name: no script stops" );
+	my ($file) = glob("$shm/*");
+	my $content = read_file($file);
+	ok( utf8::decode($content), "$type, umlaut in the name: memory file is valid UTF-8" );
+	is( scalar( () = $content =~ /"Z\x{e4}hler"/g ), 1, "$type, umlaut in the name: one entry for all" );
+}
+
 diag( read_file("$home/stderr.log") ) if !Test::More->builder->is_passing;
 done_testing();
