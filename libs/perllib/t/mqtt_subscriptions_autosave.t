@@ -13,7 +13,7 @@ my $tpl  = do { local ( @ARGV, $/ ) = ("$root/templates/system/mqtt-gateway.html
 like( $tpl, qr/<input type="checkbox" id="chk_autosave" data-role="none"[^>]*\bchecked>/, 'autosave switch, on by default' );
 like( $tpl, qr/<button [^>]*id="btn_save_now"[^>]*data-role="none"[^>]*style="display:none[;"]/, 'Save button, hidden at first' );
 like( $tpl, qr/<details class="lb-collapsible mqttgw-group" id="unsaved_box" open style="display:none">/, 'list of unsaved changes, hidden at first' );
-like( $tpl, qr/if \(!autoSave\) \{ showSaveStatus\('unsaved'\); return; \}/, 'without autosave a change is not saved by itself' );
+like( $tpl, qr/if \(!autoSave\) \{\s*(?:\/\/[^\n]*\n\s*)?var topics = [^\n]*\n\s*showSaveStatus\('unsaved'\);\s*if \(topics\) window\.scrollBy\([^\n]*\n\s*return;\s*\}/, 'without autosave a change is not saved by itself, and the clicked row stays in place' );
 like( $tpl, qr/if \(isDirty && !autoSave\) \{\s*\/\/[^\n]*\n\s*e\.preventDefault\(\);/, 'leaving the page with unsaved changes asks first' );
 like( $tpl, qr/if \(autoSave\) \{ clearTimeout\(saveTimer\); saveTimer = setTimeout\(doSave, 3000\); \}/, 'only autosave retries a failed save by itself' );
 

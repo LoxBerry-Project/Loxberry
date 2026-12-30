@@ -1480,7 +1480,13 @@ $(function() {
     function markDirty() {
         isDirty = true;
         clearTimeout(saveTimer);
-        if (!autoSave) { showSaveStatus('unsaved'); return; }
+        if (!autoSave) {
+            // Status and list grow above the topics: keep the clicked row under the mouse
+            var topics = document.getElementById('topic_groups_container'), before = topics ? topics.getBoundingClientRect().top : 0;
+            showSaveStatus('unsaved');
+            if (topics) window.scrollBy(0, topics.getBoundingClientRect().top - before);
+            return;
+        }
         showSaveStatus('pending');
         saveTimer = setTimeout(doSave, 1500);
     }
