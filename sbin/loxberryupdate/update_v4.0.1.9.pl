@@ -337,8 +337,8 @@ execute( command => "pkill -f '$lbhomedir/sbin/[m]qttfinder.pl'", log => $log, i
 # ---------------------------------------------------------------------------
 # Login page for the web interface instead of the browser's Basic auth popup
 #
-# system/apache2/conf-available/loxberry-formlogin.conf switches requests
-# without an Authorization header to mod_auth_form (/system/login.cgi).
+# system/apache2/conf-available/loxberry-formlogin.conf switches requests of
+# browsers under /admin/ to mod_auth_form (/system/login.cgi).
 # Requests that send credentials themselves (Miniserver, scripts, plugins)
 # keep using Basic auth. system/ is excluded from rsync, so the file is copied
 # explicitly. If the modules cannot be enabled, configtest fails or Apache does
@@ -377,6 +377,7 @@ unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/
 		return 0;
 	};
 
+	my $flnote = "Note: a browser link or bookmark with credentials in the address (http://user:password\@loxberry/admin/...) now opens the login page. Use /auth/ instead of /admin/ in such links - /auth/ keeps Basic auth. Requests that send their credentials in the Authorization header (scripts, curl) are not affected.";
 	my ($flmodexit)  = execute( command => "a2enmod -q @flmods 2>&1", log => $log );
 	my ($flconfexit) = execute( command => "a2enconf -q loxberry-formlogin 2>&1", log => $log );
 	my ($fltestexit) = execute( command => "apache2ctl configtest 2>&1", log => $log );
@@ -386,6 +387,7 @@ unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/
 		$errors++ if !$flrollback->();
 	} elsif ( system("systemctl is-active --quiet apache2.service") != 0 ) {
 		LOGINF "Final state: login page and modules enabled, configtest OK. Apache is not running - the login page is active with its next start.";
+		LOGINF $flnote;
 	} else {
 		# No restart: an update started from the WebUI runs in the cgroup of
 		# apache2.service, a restart would end the update itself. A graceful
@@ -394,7 +396,7 @@ unlink "$lbhomedir/config/system/apache-session.key" if ( -e "$lbhomedir/config/
 		sleep(2);
 		if ( system("systemctl is-active --quiet apache2.service") == 0 ) {
 			LOGOK "Final state: Apache reloaded - the login page is active.";
-			LOGINF "Note: a browser link or bookmark with credentials in the address (http://user:password\@loxberry/admin/...) now opens the login page. Use /auth/ instead of /admin/ in such links - /auth/ keeps Basic auth. Scripts, curl and the Miniserver are not affected.";
+			LOGINF $flnote;
 		} else {
 			LOGERR "Apache is not running after enabling the login page - undoing the change...";
 			$flrollback->();
