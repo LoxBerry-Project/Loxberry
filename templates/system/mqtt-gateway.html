@@ -1037,8 +1037,8 @@ $(function(){
             <button class="lb-btn lb-btn-sm" id="btn_discovery_pause" type="button" data-role="none" title="<TMPL_VAR MQTT.DISCOVERY_PAUSE>">&#x23f8;</button>
             <button class="lb-btn lb-btn-sm mqttgw-discovery-refresh" id="btn_discovery_refresh" type="button" data-role="none" title="<TMPL_VAR MQTT.DISCOVERY_REFRESH>">&#x21bb;</button>
             <button class="lb-btn lb-btn-sm mqttgw-scan-btn" id="btn_ms_scan" type="button" data-role="none" title="<TMPL_VAR MQTT.SCAN_BTN_TOOLTIP>"><i class="pi pi-search"></i> <TMPL_VAR MQTT.SCAN_BTN></button>
-            <span id="save_status" style="font-size:var(--lb-font-sm);margin-left:10px"></span>
-            <button class="lb-btn lb-btn-sm lb-btn-primary" id="btn_save_now" type="button" data-role="none" style="display:none"><i class="pi pi-save"></i> <TMPL_VAR MQTT.SAVE_NOW></button>
+            <span id="save_status" style="display:inline-block;vertical-align:middle;font-size:var(--lb-font-sm);line-height:1;margin:0 6px 0 10px"></span>
+            <button class="lb-btn lb-btn-sm lb-btn-primary" id="btn_save_now" type="button" data-role="none" style="display:none;vertical-align:middle"><i class="pi pi-save"></i> <TMPL_VAR MQTT.SAVE_NOW></button>
             <label for="chk_autosave" title="<TMPL_VAR MQTT.AUTOSAVE_HINT>" style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle;font-size:var(--lb-font-sm);margin:0 0 0 10px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="chk_autosave" data-role="none" style="margin:0" checked> <TMPL_VAR MQTT.AUTOSAVE_LABEL></label>
         </span>
     </div>
@@ -1133,7 +1133,10 @@ $(function() {
         unsavedAdded:   '<TMPL_VAR MQTT.UNSAVED_ADDED>',
         unsavedRemoved: '<TMPL_VAR MQTT.UNSAVED_REMOVED>',
         unsavedChanged: '<TMPL_VAR MQTT.UNSAVED_CHANGED>',
-        unsavedMore:    '<TMPL_VAR MQTT.UNSAVED_MORE>'
+        unsavedMore:    '<TMPL_VAR MQTT.UNSAVED_MORE>',
+        unsavedTitle:   '<TMPL_VAR MQTT.UNSAVED_TITLE>',
+        lblJsonExpand:  '<TMPL_VAR MQTT.LABEL_JSON_EXPAND>',
+        lblReset:       '<TMPL_VAR MQTT.LABEL_RESET_AFTER_SEND_SHORT>'
     };
     var _fwLang = {
         m404:  '<TMPL_VAR MQTT.V2_VI_MISSING_404>',
@@ -1361,11 +1364,13 @@ $(function() {
         } else {
             el.text('');
         }
-        if (state !== 'unsaved') showUnsavedBox([]);
+        if (state === 'error' && !autoSave) showUnsavedBox(unsavedChanges());   // still unsaved
+        else if (state !== 'unsaved') showUnsavedBox([]);
         $("#btn_save_now").toggle(!autoSave && isDirty);
     }
 
-    // What differs from the state that was saved last: one entry per topic
+    // What differs from the state that was saved last: one entry per topic.
+    // Compared in one form, so that a missing setting and its default count as the same.
     var savedSubs = {};
     function stableJson(v) {
         if (Array.isArray(v)) return '[' + v.map(stableJson).join(',') + ']';
@@ -1374,13 +1379,26 @@ $(function() {
         }
         return JSON.stringify(v === undefined ? null : v);
     }
+    function normToms(t) { return (Array.isArray(t) ? t : []).map(String).sort(); }
+    function normSub(s) {
+        var o = {};
+        Object.keys(s || {}).forEach(function(k) { o[k] = s[k]; });   // keys this page does not know stay as they are
+        o.Toms = normToms(o.Toms); o.Noncached = !!o.Noncached; o.resetaftersend = !!o.resetaftersend; o.Jsonexpand = !!o.Jsonexpand;
+        o.Json = (Array.isArray(o.Json) ? o.Json : []).map(function(f) {
+            var e = {};
+            Object.keys(f || {}).forEach(function(k) { e[k] = f[k]; });
+            e.Toms = normToms(e.Toms); e.Noncached = !!e.Noncached; e.resetaftersend = !!e.resetaftersend;
+            return e;
+        }).sort(function(x, y) { return String(x.Id) < String(y.Id) ? -1 : String(x.Id) > String(y.Id) ? 1 : 0; });
+        return o;
+    }
     function snapshotSubs(list) {
         savedSubs = {};
-        (list || []).forEach(function(s) { savedSubs[s.Id] = stableJson(s); });
+        (list || []).forEach(function(s) { savedSubs[s.Id] = stableJson(normSub(s)); });
     }
     function unsavedChanges() {
         var cur = {}, out = [];
-        subscriptions.forEach(function(s) { cur[s.Id] = stableJson(s); });
+        subscriptions.forEach(function(s) { cur[s.Id] = stableJson(normSub(s)); });
         Object.keys(cur).forEach(function(id) {
             if (!(id in savedSubs)) out.push({ id: id, kind: 'added' });
             else if (cur[id] !== savedSubs[id]) out.push({ id: id, kind: 'changed', diff: diffSub(JSON.parse(savedSubs[id]), JSON.parse(cur[id])) });
@@ -1388,28 +1406,37 @@ $(function() {
         Object.keys(savedSubs).forEach(function(id) { if (!(id in cur)) out.push({ id: id, kind: 'removed' }); });
         return out;
     }
-    // Settings of one topic as "path -> value"; entries of a list are named by their Id
-    function flattenSub(v, path, out) {
-        if (Array.isArray(v)) {
-            v.forEach(function(e, i) {
-                var name = (e && typeof e === 'object' && e.Id !== undefined) ? String(e.Id).replace(/@@/g, '.') : String(i);
-                flattenSub(e, path ? path + ' / ' + name : name, out);
+    // Settings of one topic as "name -> value", with the names the page shows.
+    // A selected JSON field is one line of its own (value "✓") plus its settings.
+    var unsavedNames = { Noncached: 'No Cache', resetaftersend: _subLang.lblReset, Jsonexpand: _subLang.lblJsonExpand, Toms: 'Miniserver' };
+    var unsavedDefaults = { 'false': 1 };
+    unsavedDefaults[_subLang.standardMs] = 1;
+    function flattenSub(sub, out) {
+        var put = function(prefix, o) {
+            Object.keys(o).forEach(function(k) {
+                if (k === 'Id' || k === 'Json') return;
+                var v = o[k];
+                if (k === 'Toms') v = v.length ? v.join(', ') : _subLang.standardMs;
+                else if (v && typeof v === 'object') v = stableJson(v);
+                out[prefix + (unsavedNames[k] || k)] = (v === null || v === undefined) ? '' : String(v);
             });
-        } else if (v && typeof v === 'object') {
-            Object.keys(v).forEach(function(k) {
-                if (k === 'Id' && path) return;
-                flattenSub(v[k], path ? path + ' / ' + k : k, out);
-            });
-        } else {
-            out[path] = (v === null || v === undefined) ? '' : String(v);
-        }
+        };
+        put('', sub);
+        (sub.Json || []).forEach(function(f) {
+            var name = String(f.Id).replace(/@@/g, '.');
+            out[name] = '\u2713';
+            put(name + ' / ', f);
+        });
         return out;
     }
     function diffSub(before, after) {
-        var a = flattenSub(before, '', {}), b = flattenSub(after, '', {}), keys = {}, out = [];
+        var a = flattenSub(before, {}), b = flattenSub(after, {}), keys = {}, out = [];
         Object.keys(a).concat(Object.keys(b)).forEach(function(k) { keys[k] = 1; });
         Object.keys(keys).sort().forEach(function(k) {
-            if (k === 'Id' || a[k] === b[k]) return;
+            if (a[k] === b[k]) return;
+            // a field that is selected or deselected: its default settings are not listed
+            if (!(k in a) && unsavedDefaults[b[k]]) return;
+            if (!(k in b) && unsavedDefaults[a[k]]) return;
             out.push({ key: k, from: (k in a) ? a[k] : null, to: (k in b) ? b[k] : null });
         });
         return out;
@@ -1439,7 +1466,8 @@ $(function() {
     $("#chk_autosave").prop('checked', autoSave).on('change', function() {
         autoSave = $(this).prop('checked');
         try { localStorage.setItem('mqttgw_autosave', autoSave ? '1' : '0'); } catch (e) {}
-        if (autoSave && isDirty) { showSaveStatus('pending'); clearTimeout(saveTimer); doSave(); }
+        clearTimeout(saveTimer);   // a save that was already scheduled does not run after switching off
+        if (autoSave && isDirty) { showSaveStatus('pending'); doSave(); }
         else showSaveStatus(isDirty ? 'unsaved' : '');
     });
     $("#btn_save_now").on('click', function() {
@@ -1457,7 +1485,11 @@ $(function() {
         saveTimer = setTimeout(doSave, 1500);
     }
 
+    var saving = false, saveQueued = false;
     function doSave() {
+        if (saving) { saveQueued = true; return; }   // one request at a time
+        saving = true;
+        $("#btn_save_now").prop('disabled', true);
         var sentSubs;
         $.ajax({
             type: 'POST',
@@ -1467,12 +1499,25 @@ $(function() {
         })
         .done(function() {
             snapshotSubs(JSON.parse(sentSubs).Subscriptions);
-            isDirty = false;
-            showSaveStatus('ok');
+            // A change made while the request was running is not stored yet
+            if (unsavedChanges().length) {
+                isDirty = true;
+                if (!autoSave) showSaveStatus('unsaved');
+                else if (!saveQueued) { showSaveStatus('pending'); clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 1500); }
+            } else {
+                isDirty = false;
+                showSaveStatus('ok');
+            }
         })
         .fail(function() {
             showSaveStatus('error');
-            saveTimer = setTimeout(doSave, 3000);
+            // Only autosave tries again by itself; without it "Save" stays visible
+            if (autoSave) { clearTimeout(saveTimer); saveTimer = setTimeout(doSave, 3000); }
+        })
+        .always(function() {
+            saving = false;
+            $("#btn_save_now").prop('disabled', false);
+            if (saveQueued) { saveQueued = false; doSave(); }
         });
     }
 
@@ -1480,8 +1525,8 @@ $(function() {
         if (isDirty && !autoSave) {
             // Unsaved changes: let the browser ask before the page is left
             e.preventDefault();
-            e.returnValue = _subLang.saveUnsaved;
-            return _subLang.saveUnsaved;
+            e.returnValue = _subLang.unsavedTitle;
+            return _subLang.unsavedTitle;
         }
         if (isDirty) {
             clearTimeout(saveTimer);
