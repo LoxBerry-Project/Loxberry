@@ -1383,15 +1383,48 @@ $(function() {
         subscriptions.forEach(function(s) { cur[s.Id] = stableJson(s); });
         Object.keys(cur).forEach(function(id) {
             if (!(id in savedSubs)) out.push({ id: id, kind: 'added' });
-            else if (cur[id] !== savedSubs[id]) out.push({ id: id, kind: 'changed' });
+            else if (cur[id] !== savedSubs[id]) out.push({ id: id, kind: 'changed', diff: diffSub(JSON.parse(savedSubs[id]), JSON.parse(cur[id])) });
         });
         Object.keys(savedSubs).forEach(function(id) { if (!(id in cur)) out.push({ id: id, kind: 'removed' }); });
         return out;
     }
+    // Settings of one topic as "path -> value"; entries of a list are named by their Id
+    function flattenSub(v, path, out) {
+        if (Array.isArray(v)) {
+            v.forEach(function(e, i) {
+                var name = (e && typeof e === 'object' && e.Id !== undefined) ? String(e.Id).replace(/@@/g, '.') : String(i);
+                flattenSub(e, path ? path + ' / ' + name : name, out);
+            });
+        } else if (v && typeof v === 'object') {
+            Object.keys(v).forEach(function(k) {
+                if (k === 'Id' && path) return;
+                flattenSub(v[k], path ? path + ' / ' + k : k, out);
+            });
+        } else {
+            out[path] = (v === null || v === undefined) ? '' : String(v);
+        }
+        return out;
+    }
+    function diffSub(before, after) {
+        var a = flattenSub(before, '', {}), b = flattenSub(after, '', {}), keys = {}, out = [];
+        Object.keys(a).concat(Object.keys(b)).forEach(function(k) { keys[k] = 1; });
+        Object.keys(keys).sort().forEach(function(k) {
+            if (k === 'Id' || a[k] === b[k]) return;
+            out.push({ key: k, from: (k in a) ? a[k] : null, to: (k in b) ? b[k] : null });
+        });
+        return out;
+    }
+
     function showUnsavedBox(changes) {
         var max = 50, labels = { added: _subLang.unsavedAdded, removed: _subLang.unsavedRemoved, changed: _subLang.unsavedChanged };
         var html = changes.slice(0, max).map(function(c) {
-            return '<li><code>' + escHtml(c.id) + '</code> &ndash; ' + escHtml(labels[c.kind]) + '</li>';
+            var detail = '', val = function(x) { return x === null ? '&ndash;' : '<code>' + escHtml(x === '' ? '""' : x) + '</code>'; };
+            if (c.diff && c.diff.length) {
+                detail = '<ul style="margin:2px 0 4px;padding-left:18px">' + c.diff.slice(0, 20).map(function(d) {
+                    return '<li>' + escHtml(d.key) + ': ' + val(d.from) + ' &rarr; ' + val(d.to) + '</li>';
+                }).join('') + (c.diff.length > 20 ? '<li>' + escHtml(_subLang.unsavedMore.replace('%s', c.diff.length - 20)) + '</li>' : '') + '</ul>';
+            }
+            return '<li><code>' + escHtml(c.id) + '</code> &ndash; ' + escHtml(labels[c.kind]) + detail + '</li>';
         }).join('');
         if (changes.length > max) html += '<li>' + escHtml(_subLang.unsavedMore.replace('%s', changes.length - max)) + '</li>';
         $("#unsaved_list").html(html);
