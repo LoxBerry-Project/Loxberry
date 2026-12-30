@@ -853,7 +853,8 @@ class MsGuard:
         # Once per value: an input that fails again has a problem of its own.
         back = {vi: r for vi, r in self.retry.items() if not r["released"]}
         for vi, r in back.items():
-            r["due"], r["released"] = now, True
+            # The tries of the outage say nothing about the input itself.
+            r["due"], r["released"], r["tries"] = now, True, 0
             # It may be back with a new program: a burst of 404s for inputs that
             # are gone would lock us out, so they go within the 404 budget.
             if (self.vis.get(vi) or {}).get("state") == "ok":
@@ -1730,9 +1731,11 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             elif http_status == 403 and not resetaftersend and vi_name in g.refused:
                 # No rights or already the lock? Keep the value until that is clear.
                 g.held[vi_name] = http_only if udp_out else (tup, seq, received_at)
-            elif unanswered and not resetaftersend and not noncached:
-                g.retry_later(vi_name, http_only if udp_out else (tup, seq, received_at),
-                              time.monotonic())
+            elif unanswered and not resetaftersend and (force or not noncached):
+                # A resend has no sequence number and is marked as not cached:
+                # like the HTTP part it only waits until a newer value is sent.
+                g.retry_later(vi_name, ((vi_name, None, value, ms_list, False, False), None, 0.0)
+                              if udp_out or force else (tup, seq, received_at), time.monotonic())
             if ok:
                 delivered = True
                 _sent_since_summary += 1
@@ -1753,7 +1756,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
                    f"HTTP skipped: {vi_name} = {value}")
 
         if udp_out:
-            udp_pairs.append((vi_name, udp_name, value, delivered, resetaftersend))
+            udp_pairs.append((vi_name, udp_name, value, delivered,
+                              resetaftersend and not unanswered))
 
         # Remember a UDP value already here, so that the dedup sees it if the job
         # contains the VI twice. Taken back below if the packet cannot be sent.
@@ -1761,8 +1765,8 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             pm["value"] = str(value)
 
         # Without an answer the 1 may have arrived all the same: the 0 follows.
-        # With UDP the reset is scheduled below.
-        if resetaftersend and (delivered or (unanswered and not udp_out)):
+        # If only UDP can deliver it, the reset is scheduled below.
+        if resetaftersend and (delivered or unanswered):
             schedule_reset(vi_name, udp_name)
 
     # Send all UDP pairs of this job as bundled packets and update the cache

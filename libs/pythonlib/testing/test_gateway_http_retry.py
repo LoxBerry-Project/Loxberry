@@ -268,6 +268,47 @@ async def main():
 	await after(300)
 	check("but only until it has arrived", sent, [])
 
+	# 'reconnect' or a resend by hand while the miniserver does not answer yet
+	for target, want in ((None, [("vi0", "1"), ("vi1", "7")]), ("vi0", [("vi0", "1")])):
+		setup(200)
+		await values(("vi0", "1"), ("vi1", "7"))
+		answer["*"] = 503
+		await gw._process_resend({"vi_name": target})
+		await drain()
+		answer["*"] = 200
+		sent.clear()
+		await after(200)
+		check(f"resend {target or 'all'} without an answer: the values follow", sorted(sent), want)
+
+	setup(200)
+	await values(("vi0", "1"))
+	answer["*"] = None
+	await gw._process_resend({"vi_name": None})
+	await drain()
+	answer["*"] = 200
+	clock[0] += 5
+	gw._latest_seq[("1", "vi0")] = seq = gw._next_seq()
+	gw._ms_queues["1"].put_nowait({"type": "sends", "seqs": {"vi0": seq},
+	                               "sends": [("vi0", "vi0", "2", ["1"], False, False)]})
+	gw.fw_flush_deferred(clock[0])
+	await drain()
+	await after(100)
+	check("but never after a newer value", sent[-1], ("vi0", "2"))
+
+	# Back after 30 min, but gone again for the next two requests
+	setup(None)
+	await values(("a", "1"), ("b", "1"), ("c", "1"))
+	await after(1800)
+	real, first = gw.send_http, [200, None, None]
+
+	async def flapping(session, ms, vi, value):
+		answer["*"] = first.pop(0) if first else 200
+		return await real(session, ms, vi, value)
+	gw.send_http = flapping
+	await after(120)
+	gw.send_http = real
+	check("a short second outage does not cost up to 15 min", gw._guard("1").retry, {})
+
 	# HTTP and UDP
 	setup(None, use_udp=True)
 	await values(("a", "1"))
@@ -286,6 +327,15 @@ async def main():
 	setup(None, use_udp=True)
 	await values(("taster", "1"), pulse=True)
 	check("with UDP: one reset only", udp, [("taster", "1"), ("taster", "0")])
+	udp_ok = gw.send_udp_bundled
+	gw.send_udp_bundled = lambda host, port, pairs: [False] * len(pairs)
+	setup(None, use_udp=True)
+	await values(("taster", "1"), pulse=True)
+	gw.send_udp_bundled = udp_ok
+	answer["*"] = 200
+	sent.clear()
+	await after(60)
+	check("UDP failed too: the 0 follows, the 1 may have arrived by HTTP", sent, [("taster", "0")])
 
 	# Codes that count for the firewall are not touched
 	for status in (400, 401, 403, 404, 429):
