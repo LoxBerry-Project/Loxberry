@@ -69,6 +69,7 @@ LBAuth::$transport = function ($url, $opts) use (&$calls, &$cmdmode, $KEY) {
 	if (strpos($url, '/dev/sps/io/') !== false) {
 		if ($cmdmode === '404') { return array(404, '<html>404</html>', '404 Not Found'); }
 		if ($cmdmode === 'unreachable') { return array(null, null, 'timed out'); }
+		if ($cmdmode === '403') { return array(403, '<html>403</html>', '403 Forbidden'); }
 		return array(200, '<LL control="dev/sps/io/VI1/42" value="42" Code="200"/>', '200 OK');
 	}
 	return array(404, 'not found', '404 Not Found');
@@ -98,6 +99,19 @@ t_is($r[3], false, 'Befehl ohne Antwort: kann angekommen sein');
 $cmdmode = 'nokey';
 $r = _mshttp_call(2, '/dev/sps/io/VI1/1');
 t_is($r[3], true, 'kein Schlüssel: Befehl wurde nie gesendet');
+
+// Dateisystem und Statistik: gleich Basic Auth, LBAuth wird nicht gefragt
+$cmdmode = 'ok';
+foreach (array('/dev/fslist/prog', '/dev/fsget/log/def.log', 'dev/fslist/log', '/jdev/fslist/prog', '/stats', '/stats/', '/stats/abc.201301.xml') as $p) {
+	$calls = array();
+	t_is(_token_request(2, $p, 5), null, "$p: Basic Auth");
+	t_is(count($calls), 0, "$p: LBAuth wird nicht gefragt");
+}
+t_is(is_array(_token_request(2, '/dev/sps/io/statsVI/1', 5)), true, 'statsVI bleibt beim Token');
+
+// 403 vom Befehl: Rückfall auf Basic Auth
+$cmdmode = '403';
+t_is(_token_request(2, '/dev/sps/io/VI1/7', 5), null, '403: Rückfall auf Basic Auth');
 
 echo "1..$count\n";
 exit($fails ? 1 : 0);
