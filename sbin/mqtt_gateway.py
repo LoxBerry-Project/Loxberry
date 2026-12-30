@@ -767,6 +767,13 @@ async def _process_mqtt(item: dict, status_event: asyncio.Event) -> None:
 # A single 403 may only mean that the user has no rights to one input. It
 # pauses only after a 401 or when several inputs in a row are refused. Once the
 # Miniserver has accepted values, only inputs that worked before count for that.
+#
+# No answer or HTTP 5xx (Miniserver restarts, network gone, timeout) costs no
+# points: the latest value of the input is sent again until it arrives. While the
+# Miniserver does not answer, only one waiting value tries after 5, 15 and then
+# every 60 s; with the first answer all others follow. An input that fails although
+# the Miniserver answers has its own, longer intervals. Pulses and inputs without
+# cache are never repeated, they must not fire late or twice.
 
 FW_BUDGET_MAX          = 3       # 404s the gateway may cause in a row
 FW_BUDGET_REFILL_S     = 20.0    # one more 404 allowed every 20 s (decay is 1 per ~7 s)
@@ -784,6 +791,8 @@ FW_BRAKE_RUN           = 5       # consecutive answers needed for either verdict
 FW_BASELINE_MIN        = 10      # normal answers needed before judging
 FW_SCAN_DELAY_S        = 30.0    # wait after a Miniserver 'reconnect' before scanning
 FW_SCAN_TIMEOUT_S      = 240     # same limit as the WebUI scan
+HTTP_PROBE_S           = (5.0, 15.0, 60.0)                # no answer: one value tries again
+HTTP_RETRY_S           = (5.0, 15.0, 60.0, 300.0, 900.0)  # one input that fails on its own
 NOTIFY_FIRST_DELAY_S   = 60.0    # collect events this long before the first notify
 NOTIFY_MIN_INTERVAL_S  = 900.0   # at most one notify every 15 min
 NOTIFY_NAME            = "mqttgateway"
@@ -819,10 +828,62 @@ class MsGuard:
         self.project: "set | None" = None   # lower-case VI names from the program file
         self.scan_disabled: bool = False     # scan answered an HTTP error once
         self.deferred: dict = {}     # vi -> (send tuple, seq, received_at)
+        self.no_answer: bool = False         # last request: no answer or 5xx
+        self.probe_at: float = 0.0           # then one waiting value tries again
+        self.probes: int = 0
+        # vi -> {"item": like deferred, "tries": n, "last": time, "due": time,
+        #        "released": already sent once because the miniserver was back}
+        self.retry: dict = {}
 
     def paused(self, now: float) -> bool:
         """No HTTP at all right now (firewall lock or refused login)."""
         return now < self.pause_until or now < self.login_pause_until
+
+    # -- no answer / 5xx ---------------------------------------------------
+    def observe_answer(self, status: "int | None", now: float) -> int:
+        """Is the miniserver there? Returns how many waiting values may go now."""
+        if http_unanswered(status):
+            if not self.no_answer:
+                self.no_answer, self.probes = True, 0
+                self.probe_at = now + HTTP_PROBE_S[0]
+            return 0
+        if not self.no_answer:
+            return 0
+        self.no_answer = False
+        # Once per value: an input that fails again has a problem of its own.
+        back = {vi: r for vi, r in self.retry.items() if not r["released"]}
+        for vi, r in back.items():
+            r["due"], r["released"] = now, True
+            # It may be back with a new program: a burst of 404s for inputs that
+            # are gone would lock us out, so they go within the 404 budget.
+            if (self.vis.get(vi) or {}).get("state") == "ok":
+                self.vis[vi] = {"state": "try"}
+        return len(back)
+
+    def retry_later(self, vi: str, item: tuple, now: float) -> None:
+        old = self.retry.get(vi) or {}
+        tries = old.get("tries", 0) + 1
+        self.retry[vi] = {"item": item, "tries": tries, "last": now,
+                          "due": now + HTTP_RETRY_S[min(tries, len(HTTP_RETRY_S)) - 1],
+                          "released": old.get("released", False)}
+
+    def release_retries(self, now: float) -> None:
+        """Move the values that may try again to the deferred ones. The entry
+        stays until the value has arrived, it holds the number of tries."""
+        if self.no_answer:
+            waiting = [vi for vi, r in self.retry.items() if r["item"]]
+            if now < self.probe_at or not waiting:
+                return
+            self.probes += 1
+            self.probe_at = now + HTTP_PROBE_S[min(self.probes, len(HTTP_PROBE_S) - 1)]
+            # The one that waits longest: an input that never works must not be
+            # the only one that tries.
+            due = [min(waiting, key=lambda vi: self.retry[vi]["last"])]
+        else:
+            due = [vi for vi, r in self.retry.items() if r["item"] and r["due"] <= now]
+        for vi in due:
+            self.deferred.setdefault(vi, self.retry[vi]["item"])   # a deferred one is newer
+            self.retry[vi]["item"] = None
 
     # -- 404 budget --------------------------------------------------------
     def _refill(self, now: float) -> None:
@@ -884,6 +945,11 @@ _notify_last_at: dict = {}    # "err"/"info" -> time of the last notify
 _stat_404: int = 0            # own 404s this stats interval
 _stat_429: int = 0
 _stat_coalesced: int = 0      # stale queued values skipped
+
+
+def http_unanswered(status: "int | None") -> bool:
+    """No answer or a server error: the value may be sent again without penalty."""
+    return status is None or status >= 500
 
 
 def _guard(ms_id: str) -> MsGuard:
@@ -1036,6 +1102,7 @@ def login_retry(ms_id: str) -> None:
     g = _guards.get(str(ms_id))
     if g is not None:
         g.login_pause_until = 0.0
+        g.probe_at = 0.0
 
 
 def login_config_changed(old: dict, new: dict) -> None:
@@ -1052,6 +1119,9 @@ def http_outcome(ms_id: str, vi: str, ok: bool, status: "int | None",
     global _fw_dirty, _stat_404, _stat_429
     g = _guard(ms_id)
     now = time.monotonic()
+    waiting = g.observe_answer(status, now)
+    if waiting:
+        LOGINF(f"MS{ms_id} answers again - {waiting} waiting value(s) follow")
     if ok or status == 404:
         _login_accepted(ms_id)
     if ok:
@@ -1104,9 +1174,7 @@ def fw_prune(keep: set) -> None:
         for vi in [v for v in g.vis if v not in keep]:
             if g.vis.pop(vi).get("state") == "missing":
                 _fw_dirty = True
-        for vi in [v for v in g.deferred if v not in keep]:
-            del g.deferred[vi]
-        for vis in (g.refused, g.held):
+        for vis in (g.deferred, g.refused, g.held, g.retry):
             for vi in [v for v in vis if v not in keep]:
                 del vis[vi]
         for vi in [v for v in g.override if v not in keep]:
@@ -1362,7 +1430,10 @@ def fw_flush_deferred(now: float) -> None:
     loop_now = asyncio.get_event_loop().time()
     for ms_id, g in _guards.items():
         q = _ms_queues.get(ms_id)
-        if q is None or not g.deferred or g.paused(now):
+        if q is None or g.paused(now):
+            continue
+        g.release_retries(now)
+        if not g.deferred:
             continue
         probe_ok = g.can_probe(now)
         # Values from MQTT keep their sequence number (a newer value wins);
@@ -1629,7 +1700,7 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         # send_ts is logging-only.
         send_ts = (send_dt.strftime("%H:%M:%S.") + f"{send_dt.microsecond // 1000:03d}"
                    if _loglevel >= 7 else "")
-        delivered = False
+        delivered = unanswered = False
 
         if http_action == "send":
             if not resetaftersend:
@@ -1641,8 +1712,13 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
                          (loop.time() - t0) * 1000, ms.get("fulluri", ""))
             pm["http"] = make_http_result(ok, http_status)
             status_event.set()
-            if not ok:
+            unanswered = not ok and http_unanswered(http_status)
+            if ok:
+                g.retry.pop(vi_name, None)
+            else:
                 _stat_failed += 1
+            if unanswered:
+                pm["value"] = None   # it may have arrived: any next value has to go out
             if http_status == 429 or (not ok and not resetaftersend
                                       and g.paused(time.monotonic())):
                 # Not delivered: send again after the pause.
@@ -1654,6 +1730,9 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
             elif http_status == 403 and not resetaftersend and vi_name in g.refused:
                 # No rights or already the lock? Keep the value until that is clear.
                 g.held[vi_name] = http_only if udp_out else (tup, seq, received_at)
+            elif unanswered and not resetaftersend and not noncached:
+                g.retry_later(vi_name, http_only if udp_out else (tup, seq, received_at),
+                              time.monotonic())
             if ok:
                 delivered = True
                 _sent_since_summary += 1
@@ -1681,7 +1760,9 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
         if delivered or udp_out:
             pm["value"] = str(value)
 
-        if delivered and resetaftersend:
+        # Without an answer the 1 may have arrived all the same: the 0 follows.
+        # With UDP the reset is scheduled below.
+        if resetaftersend and (delivered or (unanswered and not udp_out)):
             schedule_reset(vi_name, udp_name)
 
     # Send all UDP pairs of this job as bundled packets and update the cache
@@ -1745,11 +1826,18 @@ async def _process_reset(session, ms_id: str, item: dict,
         pm["http"] = make_http_result(http_ok, http_status)
         status_event.set()
         if http_ok:
+            _guard(ms_id).retry.pop(vi_name, None)
             LOGOK(f"Reset sent (HTTP): {vi_name} = 0 → MS{ms_id}")
         elif http_status in (401, 403) and _guard(ms_id).paused(time.monotonic()):
             # The 1 arrived, so the 0 has to follow after the pause.
             _guard(ms_id).deferred[vi_name] = ((vi_name, udp_name, "0", [ms_id], True, False),
                                                None, 0.0)
+        elif http_unanswered(http_status):
+            # The input must not stay at 1. Without UDP name: only the HTTP part,
+            # and only as long as no newer pulse was sent.
+            _guard(ms_id).retry_later(
+                vi_name, ((vi_name, None, "0", list(entry.get("miniservers") or [ms_id]),
+                           False, False), None, 0.0), time.monotonic())
         LOGDEB(f"Cache: {vi_name} | http_status={http_status} | epoch={entry['last_updated_epoch']}")
         await asyncio.sleep(0.01)   # 10 ms pause between requests to this MS
 
