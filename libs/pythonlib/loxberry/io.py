@@ -68,17 +68,20 @@ def _response_text(resp):
 # general.json is asked through loxberry.auth. _token_request() returns
 # (body, info) when the token path produced the answer, or None when the caller
 # has to use Basic Auth - because the Miniserver is not set to token, or
-# because the token could not be used (firmware too old, wrong password,
-# missing right, revoked ...). A command the Miniserver answered with an error
-# (e.g. 404 for an unknown input) and an unreachable Miniserver are NOT
-# repeated with Basic Auth - the password would not change that.
+# because the token could not be used (firmware too old, missing right,
+# revoked ...). A command the Miniserver answered with an error (e.g. 404 for an
+# unknown input), an unreachable or locked Miniserver and a refused user or
+# password (401) are NOT repeated with Basic Auth - the result would be the same,
+# and one more refused login. loxberry.auth remembers failures for a while, for
+# all processes: no new token and no new login attempt on every call.
 #
 # The file system (/dev/fslist, /dev/fsget ...) and the statistics (/stats)
 # go through Basic Auth right away: the token (rights APP + SYSWS) is refused
 # there - 403 for /dev/fs*, 401 for /stats - measured on a Gen 1 with
-# 17.3.11.23. A 401 would even make loxberry.auth fetch a new token on every
-# call. A 403 on any other command is tried once more with Basic Auth, too.
+# 17.3.11.23. A 403 on any other command is tried once more with Basic Auth, too.
 _token_fallback_logged = set()
+# Getting a token may take longer than a value, at least on a Gen 1
+_TOKEN_TIMEOUT = 5
 _TOKEN_EXCLUDED = re.compile(r"^/?(?:j?dev/fs|stats(?:[/?]|$))", re.IGNORECASE)
 
 
@@ -89,17 +92,27 @@ def _token_request(msnr, command, timeout):
     if _TOKEN_EXCLUDED.match(command):
         return None
     from . import auth as _auth
-    body, info = _auth.request(msnr, command, timeout=timeout)
+    body, info = _auth.request(msnr, command, timeout=timeout,
+                               token_timeout=max(timeout or 0, _TOKEN_TIMEOUT))
     if not info.get("error"):
         return (body, info)
     errcode = info.get("errcode") or ""
-    if errcode == "httperror" and info.get("code") == 403:
+    if errcode in ("refused", "revoked") or (
+            errcode == "httperror" and info.get("code") == 403 and info.get("sent")):
         key = "%s/403" % msnr
         if key not in _token_fallback_logged:
             _token_fallback_logged.add(key)
             sys.stderr.write("loxberry.io: %s is not allowed with the token at Miniserver %s "
-                             "(403) - using Basic Auth\n" % (command, msnr))
+                             "- using Basic Auth\n" % (command, msnr))
         return None
+    if errcode == "badcredentials":
+        info["status"] = info.get("message")
+        key = "%s/401" % msnr
+        if key not in _token_fallback_logged:
+            _token_fallback_logged.add(key)
+            sys.stderr.write("loxberry.io: Miniserver %s refuses user and password - no value "
+                             "is sent or read until they are corrected\n" % msnr)
+        return (body, info)
     if errcode == "unreachable" or (errcode == "httperror" and info.get("code") is not None):
         return (body, info)
     if str(msnr) not in _token_fallback_logged:
@@ -137,6 +150,8 @@ def _mshttp_call(msnr, command):
         raw, tinfo = tok
         if tinfo.get("error"):
             code = tinfo.get("code")
+            if tinfo.get("errcode") == "badcredentials":
+                return (None, code, None, True)
             return (None, code, None, code >= 500 if code is not None else not tinfo.get("sent"))
     else:
         url, auth = _split_url_credentials(ms["FullURI"])

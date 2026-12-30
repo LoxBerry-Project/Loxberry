@@ -71,6 +71,9 @@ class FakeMS:
         if "/jdev/sys/gettoken/" in url:
             if self.gettoken == "401":
                 return (401, "<html>401</html>", "401 Unauthorized")
+            if self.gettoken == "missingright":
+                return (200, '{"LL":{"code":"200","value":{"token":"tokNR",'
+                             '"validUntil":999999999,"tokenRights":4}}}', "200 OK")
             return (200, '{"LL":{"control":"dev/sys/gettoken","code":"200","value":{"token":"tokIO",'
                          '"key":"%s","validUntil":999999999,"tokenRights":1924}}}' % KEY, "200 OK")
         if "/dev/sps/io/" in url:
@@ -95,8 +98,9 @@ class FakeResp:
 class IoTokenTest(unittest.TestCase):
     def setUp(self):
         auth.store_file = STORE
-        if os.path.exists(STORE):
-            os.remove(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.remove(path)
         auth._cache_clear()
         io._token_fallback_logged.clear()
         self.ms = FakeMS()
@@ -173,8 +177,22 @@ class IoTokenTest(unittest.TestCase):
         with open(target, "rb") as fh:
             self.assertEqual(fh.read(), FakeResp.content)
 
-    def test_fallback_on_bad_credentials(self):
+    def test_wrong_password(self):
+        """One login, no Basic Auth, and nothing more during the pause."""
         self.ms.gettoken = "401"
+        err = _stdio.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(io._mshttp_call(2, "/dev/sps/io/VI1/7"), (None, 401, None, True))
+            body, info = io.mshttp_call2(2, "/dev/sps/io/VI1/7")
+        self.assertIsNone(body)
+        self.assertEqual((info["code"], info["error"]), (401, 1))
+        self.assertIn("refused user and password, next attempt at", info["message"])
+        self.assertEqual(self.lwp, [])
+        self.assertEqual(len([u for u in self.ms.calls if "/gettoken/" in u]), 1)
+        self.assertEqual(err.getvalue().count("refuses user and password"), 1)
+
+    def test_fallback_on_missing_right(self):
+        self.ms.gettoken = "missingright"
         err = _stdio.StringIO()
         with redirect_stderr(err):
             v, c, _ = io.mshttp_call(2, "/dev/sps/io/VI1/7")
@@ -182,7 +200,8 @@ class IoTokenTest(unittest.TestCase):
         self.assertEqual(v, "7")
         self.assertEqual(len(self.lwp), 2)
         self.assertEqual(err.getvalue().count("using Basic Auth"), 1)
-        self.assertIn("badcredentials", err.getvalue())
+        self.assertIn("missingright", err.getvalue())
+        self.assertEqual(len([u for u in self.ms.calls if "/gettoken/" in u]), 1)
 
     def test_filesystem_and_stats_use_basicauth(self):
         for cmd in ("/dev/fslist/prog", "/dev/fsget/log/def.log", "dev/fslist/log",

@@ -259,14 +259,16 @@ function _mem_write($memfile, $mem)
 // LBAuth (loxberry_auth.php). Returns array($body, $info) when the token path
 // produced the answer, or null when the caller has to use Basic Auth - because
 // the Miniserver is not set to token, or because the token could not be used
-// (firmware too old, wrong password, missing right, revoked ...).
+// (firmware too old, missing right, revoked ...).
 // A command the Miniserver answered with an error (e.g. 404 for an unknown
-// input) and an unreachable Miniserver are NOT repeated with Basic Auth.
+// input), an unreachable or locked Miniserver and a refused user or password
+// (401) are NOT repeated with Basic Auth - the result would be the same, and one
+// more refused login. LBAuth remembers failures for a while, for all processes:
+// no new token and no new login attempt on every call.
 // The file system (/dev/fslist, /dev/fsget ...) and the statistics (/stats)
 // go through Basic Auth right away: the token (rights APP + SYSWS) is refused
 // there - 403 for /dev/fs*, 401 for /stats - measured on a Gen 1 with
-// 17.3.11.23. A 401 would even make LBAuth fetch a new token on every call.
-// A 403 on any other command is tried once more with Basic Auth, too.
+// 17.3.11.23. A 403 on any other command is tried once more with Basic Auth, too.
 function _token_request($msnr, $command, $timeout)
 {
 	static $fallback_logged = array();
@@ -280,18 +282,28 @@ function _token_request($msnr, $command, $timeout)
 	}
 
 	require_once "loxberry_auth.php";
-	list($body, $info) = LBAuth::request($msnr, $command, array('timeout' => $timeout));
+	list($body, $info) = LBAuth::request($msnr, $command, array(
+		'timeout' => $timeout, 'token_timeout' => max($timeout, 5)));
 	if (empty($info['error'])) {
 		return array($body, $info);
 	}
 
 	$errcode = isset($info['errcode']) ? $info['errcode'] : '';
-	if ($errcode === 'httperror' && isset($info['code']) && $info['code'] == 403) {
+	if ($errcode === 'refused' || $errcode === 'revoked'
+	    || ($errcode === 'httperror' && isset($info['code']) && $info['code'] == 403 && !empty($info['sent']))) {
 		if (empty($fallback_logged["$msnr/403"])) {
 			$fallback_logged["$msnr/403"] = true;
-			error_log("loxberry_io: $command is not allowed with the token at Miniserver $msnr (403) - using Basic Auth");
+			error_log("loxberry_io: $command is not allowed with the token at Miniserver $msnr - using Basic Auth");
 		}
 		return null;
+	}
+	if ($errcode === 'badcredentials') {
+		$info['status'] = $info['message'];
+		if (empty($fallback_logged["$msnr/401"])) {
+			$fallback_logged["$msnr/401"] = true;
+			error_log("loxberry_io: Miniserver $msnr refuses user and password - no value is sent or read until they are corrected");
+		}
+		return array($body, $info);
 	}
 	if ($errcode === 'unreachable' || ($errcode === 'httperror' && $info['code'] !== null)) {
 		return array($body, $info);
@@ -329,6 +341,9 @@ function _mshttp_call($msnr, $command, $connecttimeout = null)
 		list($resp, $tinfo) = $tok;
 		if (!empty($tinfo['error'])) {
 			error_log("mshttp_call: Error fetching $command (token): " . $tinfo['message']);
+			if ($tinfo['errcode'] === 'badcredentials') {
+				return array (null, 500, null, true);
+			}
 			return array (null, 500, null, $tinfo['code'] !== null ? $tinfo['code'] >= 500 : empty($tinfo['sent']));
 		}
 	} else {

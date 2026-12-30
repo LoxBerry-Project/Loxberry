@@ -170,6 +170,7 @@ PLUGINDATABASE = "%s/plugindatabase.json" % lbsdatadir
 # ---------------------------------------------------------------------------
 _state = {
     "cfgwasread": False,
+    "generaljson_id": "",         # version of the file that was read, see loxberry.auth
     "lang": None,
     "country": None,
     "clouddnsaddress": None,
@@ -218,6 +219,11 @@ def read_generaljson() -> "int | None":
     if _state["cfgwasread"]:
         return 1
 
+    try:
+        st = os.stat("%s/general.json" % lbsconfigdir)
+        _state["generaljson_id"] = "%d-%d" % (st.st_mtime, st.st_size)
+    except OSError:
+        _state["generaljson_id"] = ""
     raw = read_file("%s/general.json" % lbsconfigdir)
     cfg = None
     if raw is not None:

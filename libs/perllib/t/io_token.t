@@ -72,6 +72,8 @@ $LoxBerry::Auth::transport = sub {
 	}
 	if ($url =~ m{/jdev/sys/gettoken/}) {
 		return (401, '<html>401</html>', '401 Unauthorized') if ($b{gettoken} eq '401');
+		return (200, '{"LL":{"code":"200","value":{"token":"tokNR","validUntil":999999999,"tokenRights":4}}}', '200 OK')
+			if ($b{gettoken} eq 'missingright');
 		return (200, '{"LL":{"control":"dev/sys/gettoken","code":"200","value":{"token":"tokIO","key":"' . $KEY
 		           . '","validUntil":999999999,"tokenRights":1924}}}', '200 OK');
 	}
@@ -129,19 +131,24 @@ is( $info->{authmethod}, 'basicauth', 'mshttp_call2 MS1: authmethod basicauth' )
 # --- Umlaute: gleiches Ergebnis mit Token und Basic Auth --------------------
 {
 	my $xml = "<LL control=\"x\" value=\"K\x{fc}che 21\x{b0}\" Code=\"200\"/>";
+	my $bytes = Encode::encode_utf8($xml);
+	utf8::upgrade($xml);   # like decoded_content of LWP
+	my $type = 'text/xml; charset=utf-8';
 	my $transport = $LoxBerry::Auth::transport;
 	local $LoxBerry::Auth::transport = sub {
 		my @answer = $transport->(@_);
-		return $_[0] =~ m{/dev/sps/io/} ? (200, $xml, '200 OK') : @answer;
+		return $_[0] =~ m{/dev/sps/io/} ? (200, $type =~ /json/ ? $bytes : $xml, '200 OK') : @answer;
 	};
 	no warnings 'redefine';
 	local *LWP::UserAgent::get = sub {
-		my $r = HTTP::Response->new(200, 'OK', [ 'Content-Type' => 'text/xml; charset=utf-8' ]);
-		$r->content( Encode::encode_utf8($xml) );
+		my $r = HTTP::Response->new(200, 'OK', [ 'Content-Type' => $type ]);
+		$r->content($bytes);
 		return $r;
 	};
 	is( ( mshttp_call(2, '/dev/sps/io/x') )[0], ( mshttp_call(1, '/dev/sps/io/x') )[0], 'Umlaute: mshttp_call' );
 	is( ( mshttp_call2(2, '/dev/sps/io/x') )[0], ( mshttp_call2(1, '/dev/sps/io/x') )[0], 'Umlaute: mshttp_call2' );
+	$type = 'application/json';   # LWP does not decode it
+	is( ( mshttp_call(2, '/dev/sps/io/x') )[2], ( mshttp_call(1, '/dev/sps/io/x') )[2], 'Umlaute in JSON: mshttp_call' );
 }
 
 # --- Befehl mit 404: kein Rückfall ------------------------------------------
@@ -176,12 +183,36 @@ is( $info->{authmethod}, 'basicauth', 'Download in Datei: Basic Auth' );
 is( scalar @authcalls, 0, 'Download in Datei: kein Token-Versuch' );
 ok( -s "$home/download.bin", 'Download in Datei: Inhalt geschrieben' );
 
-# --- Token scheitert (falsches Passwort): Rückfall auf Basic Auth -----------
+# --- Falsches Passwort: kein Basic Auth, keine zweite Anfrage --------------
 $b{cmd} = 'ok';
 $b{gettoken} = '401';
-unlink $LoxBerry::Auth::store_file;
+unlink $LoxBerry::Auth::store_file, "$LoxBerry::Auth::store_file.pause";
 LoxBerry::Auth::_cache_clear();
-@lwpcalls = ();
+@authcalls = (); @lwpcalls = ();
+{
+	my $stderr = '';
+	my $notreached;
+	{
+		local *STDERR;
+		open( STDERR, '>', \$stderr ) or die;
+		($v, $c, $raw, $notreached) = LoxBerry::IO::_mshttp_call(2, '/dev/sps/io/VI1/7');
+		($body, $info) = mshttp_call2(2, '/dev/sps/io/VI1/7');
+	}
+	is( $c, 401, 'falsches Passwort: Code 401 wie bei Basic Auth' );
+	is( $notreached, 1, 'falsches Passwort: mshttp_send_mem sendet den Wert später noch einmal' );
+	is( $info->{code}, 401, 'falsches Passwort: mshttp_call2 meldet 401' );
+	like( $info->{message}, qr/refused user and password, next attempt at/, 'falsches Passwort: Grund und Zeitpunkt' );
+	is( scalar @lwpcalls, 0, 'falsches Passwort: kein Basic-Auth-Versuch' );
+	is( scalar( grep { m{/gettoken/} } @authcalls ), 1, 'falsches Passwort: nur eine Anmeldung' );
+	my @lines = ( $stderr =~ /refuses user and password/g );
+	is( scalar @lines, 1, 'falsches Passwort: einmal je Prozess gemeldet' );
+}
+
+# --- Token nicht nutzbar (Recht fehlt): Rückfall auf Basic Auth -------------
+$b{gettoken} = 'missingright';
+unlink $LoxBerry::Auth::store_file, "$LoxBerry::Auth::store_file.pause";
+LoxBerry::Auth::_cache_clear();
+@authcalls = (); @lwpcalls = ();
 my $stderr = '';
 {
 	local *STDERR;
@@ -191,14 +222,15 @@ my $stderr = '';
 }
 is( $v, '7', 'Rückfall: Wert über Basic Auth' );
 is( scalar @lwpcalls, 2, 'Rückfall: beide Aufrufe über Basic Auth' );
+is( scalar( grep { m{/gettoken/} } @authcalls ), 1, 'Rückfall: nur ein Token geholt' );
 my @lines = ( $stderr =~ /using Basic Auth/g );
 is( scalar @lines, 1, 'Rückfall wird nur einmal je Prozess gemeldet' );
-like( $stderr, qr/badcredentials/, 'Meldung nennt den Grund' );
+like( $stderr, qr/missingright/, 'Meldung nennt den Grund' );
 
 # --- Dateisystem und Statistik: gleich Basic Auth (Token wird dort abgelehnt) -
 $b{gettoken} = 'ok';
 $b{cmd} = 'ok';
-unlink $LoxBerry::Auth::store_file;
+unlink $LoxBerry::Auth::store_file, "$LoxBerry::Auth::store_file.pause";
 LoxBerry::Auth::_cache_clear();
 foreach my $cmd ( '/dev/fslist/prog', '/dev/fsget/log/def.log', 'dev/fslist/log', '/jdev/fslist/prog', '/stats', '/stats/', '/stats/abc.201301.xml' ) {
 	@authcalls = (); @lwpcalls = ();

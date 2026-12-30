@@ -128,8 +128,9 @@ class TestStore(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_read_without_file(self):
         self.assertEqual(auth._store_file(), STORE)
@@ -199,8 +200,9 @@ class TestResolve(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_err(self):
         e = auth._err("unreachable", "timed out")
@@ -330,8 +332,9 @@ class TestFlows(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
         self.ms = FakeMiniserver()
         auth.transport = self.ms
 
@@ -575,8 +578,9 @@ class TestProcessCache(unittest.TestCase):
     def setUp(self):
         auth.store_file = STORE
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_cache(self):
         auth._store_put_token("AA:BB:CC:DD:EE:FF", "cacheuser", {"msnr": "1"},

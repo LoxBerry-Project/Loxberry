@@ -270,8 +270,9 @@ def setup(keep_store=False, **config):
 	gw._use_http, gw._use_udp = True, False
 	gw._miniservers = {}
 	gw._ms_mem.clear()
-	if not keep_store and os.path.exists(STORE):
-		os.remove(STORE)
+	for path in (STORE, STORE + ".pause"):
+		if not keep_store and os.path.exists(path):
+			os.remove(path)
 	ms1.__init__(ms1.serial)
 	ms2.__init__(ms2.serial)
 	configure(**config)

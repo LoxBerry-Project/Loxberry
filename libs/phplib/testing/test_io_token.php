@@ -46,6 +46,7 @@ require_once dirname(__DIR__) . "/loxberry_auth.php";
 
 LBAuth::$store_file = "$home/data/system/tokens.json";
 @unlink(LBAuth::$store_file);
+@unlink(LBAuth::$store_file . '.pause');
 
 $ms = LBSystem::get_miniservers();
 t_is($ms[1]['Authmethod'], 'basicauth', 'ohne Schlüssel: basicauth');
@@ -64,6 +65,7 @@ LBAuth::$transport = function ($url, $opts) use (&$calls, &$cmdmode, $KEY) {
 		return array(200, '{"LL":{"control":"dev/sys/getkey2","code":"200","value":{"key":"' . $KEY . '","salt":"41B0A8F1","hashAlg":"SHA256"}}}', '200 OK');
 	}
 	if (strpos($url, '/jdev/sys/gettoken/') !== false) {
+		if ($cmdmode === 'badpassword') { return array(401, '<html>401</html>', '401 Unauthorized'); }
 		return array(200, '{"LL":{"control":"dev/sys/gettoken","code":"200","value":{"token":"tokIO","key":"' . $KEY . '","validUntil":999999999,"tokenRights":1924}}}', '200 OK');
 	}
 	if (strpos($url, '/dev/sps/io/') !== false) {
@@ -112,6 +114,18 @@ t_is(is_array(_token_request(2, '/dev/sps/io/statsVI/1', 5)), true, 'statsVI ble
 // 403 vom Befehl: Rückfall auf Basic Auth
 $cmdmode = '403';
 t_is(_token_request(2, '/dev/sps/io/VI1/7', 5), null, '403: Rückfall auf Basic Auth');
+
+// Falsches Passwort: eine Anmeldung, kein Basic Auth, danach keine Anfrage mehr
+$cmdmode = 'badpassword';
+@unlink(LBAuth::$store_file);
+@unlink(LBAuth::$store_file . '.pause');
+LBAuth::_cache_clear();
+$calls = array();
+t_is(_mshttp_call(2, '/dev/sps/io/VI1/7'), array(null, 500, null, true), 'falsches Passwort: Fehler, Wert wird später noch einmal gesendet');
+list($body, $info) = mshttp_call2(2, '/dev/sps/io/VI1/7');
+t_is($info['code'], 401, 'falsches Passwort: mshttp_call2 meldet 401');
+t_is(strpos($info['message'], 'refused user and password, next attempt at') !== false, true, 'falsches Passwort: Grund und Zeitpunkt');
+t_is(count(preg_grep('#/gettoken/#', $calls)), 1, 'falsches Passwort: nur eine Anmeldung');
 
 echo "1..$count\n";
 exit($fails ? 1 : 0);

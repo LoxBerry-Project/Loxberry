@@ -296,18 +296,21 @@ sub mshttp_get
 # LoxBerry::Auth. Returns ($body, \%info) when the token path produced the
 # answer, or an empty list when the caller has to use Basic Auth - because the
 # Miniserver is not set to token, or because the token could not be used
-# (firmware too old, wrong password, missing right, revoked ...).
+# (firmware too old, missing right, revoked ...).
 # A command the Miniserver answered with an error (e.g. 404 for an unknown
-# input) and an unreachable Miniserver are NOT repeated with Basic Auth - the
-# password would not change that.
+# input), an unreachable or locked Miniserver and a refused user or password
+# (401) are NOT repeated with Basic Auth - the result would be the same, and one
+# more refused login. LoxBerry::Auth remembers failures for a while, for all
+# processes: no new token and no new login attempt on every call.
 #
 # The file system (/dev/fslist, /dev/fsget ...) and the statistics (/stats)
 # go through Basic Auth right away: the token (rights APP + SYSWS) is refused
 # there - 403 for /dev/fs*, 401 for /stats - measured on a Gen 1 with
-# 17.3.11.23. A 401 would even make LoxBerry::Auth fetch a new token on every
-# call. A 403 on any other command is tried once more with Basic Auth, too.
+# 17.3.11.23. A 403 on any other command is tried once more with Basic Auth, too.
 #####################################################
 my %token_fallback_logged;
+# Getting a token may take longer than a value, at least on a Gen 1
+our $TOKEN_TIMEOUT = 5;
 our $TOKEN_EXCLUDED = qr{^/?(?:j?dev/fs|stats(?:[/?]|$))}i;
 
 sub _token_request
@@ -319,15 +322,24 @@ sub _token_request
 	return () if ( $command =~ $TOKEN_EXCLUDED );
 
 	require LoxBerry::Auth;
-	my ($body, $info) = LoxBerry::Auth::request($msnr, $command, timeout => $timeout);
+	my ($body, $info) = LoxBerry::Auth::request($msnr, $command, timeout => $timeout,
+		token_timeout => ( $timeout && $timeout > $TOKEN_TIMEOUT ? $timeout : $TOKEN_TIMEOUT ));
 	return ($body, $info) if (! $info->{error});
 
 	my $errcode = defined $info->{errcode} ? $info->{errcode} : '';
-	if ( $errcode eq 'httperror' and defined $info->{code} and $info->{code} == 403 ) {
+	if ( $errcode eq 'refused' or $errcode eq 'revoked'
+	     or ( $errcode eq 'httperror' and defined $info->{code} and $info->{code} == 403 and $info->{sent} ) ) {
 		if (! $token_fallback_logged{"$msnr/403"}++) {
-			print STDERR "LoxBerry::IO: $command is not allowed with the token at Miniserver $msnr (403) - using Basic Auth\n";
+			print STDERR "LoxBerry::IO: $command is not allowed with the token at Miniserver $msnr - using Basic Auth\n";
 		}
 		return ();
+	}
+	if ( $errcode eq 'badcredentials' ) {
+		$info->{status} = $info->{message};
+		if (! $token_fallback_logged{"$msnr/401"}++) {
+			print STDERR "LoxBerry::IO: Miniserver $msnr refuses user and password - no value is sent or read until they are corrected\n";
+		}
+		return ($body, $info);
 	}
 	if ( $errcode eq 'unreachable' or ( $errcode eq 'httperror' and defined $info->{code} ) ) {
 		print STDERR "mshttp (token): $command FAILED - $info->{message}\n" if ($DEBUG);
@@ -374,10 +386,12 @@ sub _mshttp_call
 		if ($tinfo->{error}) {
 			# LWP reports a connection that never happened as 500 - callers know that code
 			my $tcode = $tinfo->{code};
-			my $notreached = defined $tcode ? $tcode >= 500 : !$tinfo->{sent};
+			my $notreached = $tinfo->{errcode} eq 'badcredentials' ? 1
+			               : defined $tcode ? $tcode >= 500 : !$tinfo->{sent};
 			return (undef, defined $tcode ? $tcode : 500, undef, $notreached ? 1 : 0);
 		}
-		$content = Encode::encode_utf8($tbody);
+		# LWP decodes text and XML, but not application/json
+		$content = utf8::is_utf8($tbody) ? Encode::encode_utf8($tbody) : $tbody;
 	} else {
 		my $FullURI = $ms{$msnr}{FullURI};
 		

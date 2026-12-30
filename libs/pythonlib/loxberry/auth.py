@@ -17,6 +17,7 @@ import os
 import re
 import ssl
 import sys
+import time as _time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +29,7 @@ except ImportError:
     _HAVE_FCNTL = False
 
 from . import system as _lb
+from .system import core as _core
 
 DEBUG = 0
 
@@ -269,13 +271,17 @@ def _store_put_token(serial, user, msmeta, tokendata):
     return _store_update(_cb)
 
 
-def _store_del_token(serial, user):
+def _store_del_token(serial, user, token=None):
+    """With token: only if it is still this one, another process may have stored a
+    newer one."""
     if not serial or not user:
         return None
     _tokencache.pop("%s|%s" % (serial, user), None)
 
     def _cb(data):
-        data.get(serial, {}).get("users", {}).pop(user, None)
+        users = data.get(serial, {}).get("users", {})
+        if token is None or users.get(user, {}).get("token") == token:
+            users.pop(user, None)
 
     return _store_update(_cb)
 
@@ -283,9 +289,220 @@ def _store_del_token(serial, user):
 # ---------------------------------------------------------------------------
 # Result objects
 # ---------------------------------------------------------------------------
-def _err(code, message):
-    _dbg("%s - %s" % (code, message))
-    return {"ok": 0, "error": code, "message": message}
+def _err(error, message, **more):
+    """more: code = HTTP status, slow = only this request was not answered"""
+    _dbg("%s - %s" % (error, message))
+    return dict(more, ok=0, error=error, message=message)
+
+
+# ---------------------------------------------------------------------------
+# Pause after a failure, shared by all processes and by Perl, PHP and Python
+#
+# Without it every call of every program would ask again: a wrong password then
+# gets the LoxBerry locked out by the Miniserver, a missing right issues one
+# unused token per call.
+#
+# The file is in the RAM disk (0600). An entry belongs to Miniserver, user and
+# the version of general.json (time and size) the process has read: after saving
+# new credentials there is no entry for them, and a daemon still running with
+# the old ones keeps its own. Nothing in it is derived from the password.
+# Scopes: "" = login and token, "renew" = renewal, "401:..." / "403:..." = this
+# kind of command is refused with the token.
+# If the file cannot be used, the pause only applies to this process.
+# ---------------------------------------------------------------------------
+PAUSE_STEPS = (60, 120, 240, 480, 900)
+# Basic Auth does the job meanwhile, so there is no hurry to try the token again
+PAUSE_STEPS_BASIC = PAUSE_STEPS + (1800, 3600)
+# One process tries again after a pause, the others wait this long for the result
+PAUSE_CLAIM = 20
+PAUSE_MAX_ENTRIES = 200
+
+pause_file = None   # test hook
+_pause_local = {}
+
+
+def _pause_owners():
+    """Users sharing the file: root and loxberry. Any other user has its own."""
+    uids = [0]
+    try:
+        import pwd
+
+        uids.append(pwd.getpwnam("loxberry").pw_uid)
+    except (ImportError, KeyError):
+        pass
+    return uids
+
+
+def _pause_file():
+    if pause_file:
+        return pause_file
+    if store_file:
+        return "%s.pause" % store_file
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    name = "loxberry_token_pause" + ("" if uid in _pause_owners() else "_%d" % uid)
+    for folder in ("/run/shm", "/dev/shm"):
+        if os.path.isdir(folder):
+            return "%s/%s.json" % (folder, name)
+    return None
+
+
+def _pause_open(create):
+    """The locked file, or None. The folder is writable for everybody, so links and
+    files of strangers are not used."""
+    path = _pause_file()
+    if not path or not _HAVE_FCNTL:
+        return None
+    flags = os.O_RDWR | os.O_NOFOLLOW
+    fd = None
+    # Not O_CREAT for an existing file: the kernel (fs.protected_regular) refuses
+    # that to root in this folder if the file belongs to loxberry.
+    for extra in ((0, os.O_CREAT | os.O_EXCL, 0) if create else (0,)):
+        try:
+            fd = os.open(path, flags | extra, 0o600)
+            break
+        except OSError as exc:
+            _dbg("cannot open %s: %s" % (path, exc))
+    if fd is None:
+        return None
+    try:
+        owners = _pause_owners()
+        owner = os.fstat(fd).st_uid
+        if owner not in owners + [os.getuid()]:
+            raise OSError("%s belongs to somebody else" % path)
+        if owner == 0 and os.getuid() == 0 and len(owners) > 1:
+            os.fchown(fd, owners[1], -1)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return os.fdopen(fd, "r+", encoding="utf-8")
+    except OSError as exc:
+        _dbg(str(exc))
+        os.close(fd)
+        return None
+
+
+def _pause_key(res, opts):
+    """None: no pause, because the caller brought a password of his own."""
+    if opts.get("password") is not None or not res.get("user"):
+        return None
+    return "%s|%s|%s|" % (res["msnr"], res["user"], _core._state.get("generaljson_id") or "")
+
+
+def _pause_all(key):
+    """The entries of a key, {scope: entry} with "active" and "left" (seconds)."""
+    if key is None:
+        return {}
+    data = dict(_pause_local)
+    path = _pause_file()
+    if path and os.path.exists(path):
+        fh = _pause_open(False)
+        if fh:
+            with fh:
+                data.update(_pause_decode(fh.read()))
+    out = {}
+    for name, entry in data.items():
+        if name.startswith(key):
+            left = entry["until"] - int(_time.time())
+            # Longer than any pause: the clock was set back
+            out[name[len(key):]] = dict(entry, left=left,
+                                        active=0 < left <= PAUSE_STEPS_BASIC[-1])
+    return out
+
+
+def _pause_decode(content):
+    data = _store_decode(content)
+    return dict((k, v) for k, v in data.items()
+                if isinstance(v, dict) and isinstance(v.get("until"), int)
+                and isinstance(v.get("count"), int))
+
+
+def _pause_update(cb):
+    """Read-modify-write under one lock. Returns the result of cb(data)."""
+    fh = _pause_open(True)
+    if not fh:
+        return cb(_pause_local)
+    try:
+        with fh:
+            data = _pause_decode(fh.read())
+            before = _json.dumps(data)
+            result = cb(data)
+            now = int(_time.time())
+            keep = sorted((k for k in data if data[k]["until"] > now - 86400),
+                          key=lambda k: data[k]["until"])[-PAUSE_MAX_ENTRIES:]
+            data = dict((k, data[k]) for k in keep)
+            if _json.dumps(data) != before:
+                fh.seek(0)
+                fh.write(_json.dumps(data))
+                fh.truncate()
+            return result
+    except OSError as exc:
+        _dbg("cannot write the pause: %s" % exc)
+        return cb(_pause_local)
+
+
+def _pause_set(key, scope, reason):
+    """Remember a failure. Another process that failed at the same time counts once."""
+    if key is None:
+        return
+
+    def _cb(data):
+        now = int(_time.time())
+        entry = data.get(key + scope) or {"count": 0, "until": 0}
+        if entry["until"] > now and not entry.get("claim"):
+            return
+        steps = PAUSE_STEPS if reason == "badcredentials" else PAUSE_STEPS_BASIC
+        count = entry["count"] + 1
+        data[key + scope] = {"reason": reason, "count": count,
+                             "until": now + steps[min(count, len(steps)) - 1]}
+
+    _pause_update(_cb)
+
+
+def _pause_claim(key, scope=""):
+    """The pause is over: only the first caller gets True and may try again."""
+    def _cb(data):
+        now = int(_time.time())
+        entry = data.get(key + scope)
+        if entry and now < entry["until"] <= now + PAUSE_STEPS_BASIC[-1]:
+            return False
+        if entry:
+            entry["until"] = now + PAUSE_CLAIM
+            entry["claim"] = 1
+        return True
+
+    return _pause_update(_cb)
+
+
+def _pause_clear(key, scope=""):
+    if key is None:
+        return
+    _pause_local.pop(key + scope, None)
+    if scope in _pause_all(key):
+        _pause_update(lambda data: data.pop(key + scope, None))
+
+
+def _pause_blocks(key, entry, scope=""):
+    """True as long as nothing may be tried."""
+    return bool(entry) and (entry["active"] or not _pause_claim(key, scope))
+
+
+def _pause_text(entry):
+    return "next attempt at %s" % _time.strftime(
+        "%H:%M:%S", _time.localtime(_time.time() + max(entry["left"], PAUSE_CLAIM)))
+
+
+def _is_temporary(err):
+    """No answer, overloaded, or locked out (403, 429): trying again helps, and
+    Basic Auth would fail in the same way."""
+    if err["error"] == "unreachable":
+        return not err.get("slow")
+    return err["error"] == "httperror" and (err.get("code") in (403, 429)
+                                            or (err.get("code") or 0) >= 500)
+
+
+def _command_scopes(command):
+    """A refused login (401) counts for all commands of the kind (dev/sps), because
+    a lockout is near. A missing right (403) only for the one input or path."""
+    parts = re.sub(r"^/?j?", "", command.split("?")[0].lower()).split("/")
+    return ("401:" + "/".join(parts[:2]), "403:" + "/".join(parts[:4]))
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +626,7 @@ def _http_get(url, **opts):
         with urllib.request.urlopen(req, timeout=opts.get("timeout") or TIMEOUT,
                                     context=ctx) as resp:
             body = resp.read().decode("utf-8", "replace")
-            return (resp.status, body, "%s" % resp.status)
+            return (resp.status, body, "%s %s" % (resp.status, resp.reason))
     except urllib.error.HTTPError as exc:
         # an HTTP status - not a connection problem
         try:
@@ -510,7 +727,7 @@ def _ms_api(res, **opts):
         return _err("unreachable", "%s did not answer" % res["baseurl"])
     code = _effective_code(code, body)
     if code != 200:
-        return _err("httperror", "jdev/cfg/api returned %s" % code)
+        return _err("httperror", "jdev/cfg/api returned %s" % code, code=code)
 
     api = _parse_api_value(_ll_value(body))
     if not api:
@@ -529,7 +746,7 @@ def _getkey2(res, user, **opts):
     if code == 401:
         return _err("badcredentials", "getkey2 returned %s for user %s" % (code, user))
     if code != 200:
-        return _err("httperror", "getkey2 returned %s" % code)
+        return _err("httperror", "getkey2 returned %s" % code, code=code)
 
     v = _ll_value(body)
     if not isinstance(v, dict):
@@ -578,6 +795,30 @@ def _resolve_ms_probing(ms, **opts):
 # get_token
 # ---------------------------------------------------------------------------
 def get_token(ms, **opts):
+    """A valid token, from the store or from the Miniserver. Always asks if there is
+    none (force: anyway), but the result starts or ends the pause of request().
+    cached: do not ask the Miniserver."""
+    tok = _get_token(ms, **opts)
+    if tok.get("acquired") or (not tok["ok"] and tok["error"] not in ("msnotfound", "notoken")
+                               and not _is_temporary(tok)):
+        res = _resolve_ms(ms, **opts)
+        key = _pause_key(res, opts) if res["ok"] else None
+        if not tok["ok"]:
+            _pause_set(key, "", tok["error"])
+        elif not tok["stored"]:
+            # Every new process would fetch another one
+            _pause_set(key, "", "notstored")
+        else:
+            _pause_clear(key)
+    return tok
+
+
+def _token_timeout(opts):
+    """gettoken takes longer than a value, callers may allow more time for it."""
+    return dict(opts, timeout=opts.get("token_timeout") or opts.get("timeout"))
+
+
+def _get_token(ms, **opts):
     res = _resolve_ms_probing(ms, **opts)
     if not res["ok"]:
         return res
@@ -604,6 +845,9 @@ def get_token(ms, **opts):
             return {"ok": 1, "token": have["token"], "validUntil": have["validUntil"],
                     "rights": have["rights"], "perm": have.get("perm"), "user": user,
                     "serial": serial, "firmware": firmware, "msnr": res["msnr"]}
+
+    if opts.get("cached"):
+        return _err("notoken", "No token stored for user %s" % user)
 
     # Without a password nothing can be fetched - check that before bothering
     # the Miniserver with a single request.
@@ -636,15 +880,15 @@ def get_token(ms, **opts):
            % (res["baseurl"], authhash, urllib.parse.quote(str(user), safe=""), perm,
               _client_uuid(user), urllib.parse.quote(str(info), safe="")))
 
-    code, body, _status = _call(url, **opts)
+    code, body, _status = _call(url, **_token_timeout(opts))
     if code is None:
-        return _err("unreachable", "%s did not answer" % res["baseurl"])
+        return _err("unreachable", "%s did not answer to gettoken" % res["baseurl"], slow=1)
     code = _effective_code(code, body)
     # A wrong user or password shows up HERE, not at getkey2
     if code == 401:
         return _err("badcredentials", "gettoken returned 401 for user %s" % user)
     if code != 200:
-        return _err("httperror", "gettoken returned %s" % code)
+        return _err("httperror", "gettoken returned %s" % code, code=code)
 
     v = _ll_value(body)
     if not isinstance(v, dict) or not v.get("token"):
@@ -658,13 +902,14 @@ def get_token(ms, **opts):
     tokendata = {"token": v["token"], "validUntil": v.get("validUntil"),
                  "rights": v.get("tokenRights"), "perm": perm,
                  "acquired": _lb.epoch2lox(), "info": info}
-    _store_put_token(serial, user,
-                     {"msnr": res["msnr"], "name": res["name"],
-                      "is_lbsystem": res["is_lbsystem"], "lbsystem_user": res["lbsystem_user"],
-                      "firmware": firmware, "checked": _lb.epoch2lox()},
-                     tokendata)
+    stored = _store_put_token(
+        serial, user,
+        {"msnr": res["msnr"], "name": res["name"],
+         "is_lbsystem": res["is_lbsystem"], "lbsystem_user": res["lbsystem_user"],
+         "firmware": firmware, "checked": _lb.epoch2lox()},
+        tokendata)
 
-    out = dict(tokendata)
+    out = dict(tokendata, stored=stored is not None)
     out.update({"ok": 1, "user": user, "serial": serial, "firmware": firmware,
                 "msnr": res["msnr"]})
     return out
@@ -722,14 +967,14 @@ def refresh_token(ms, **opts):
         res["baseurl"], h, quoted,
         urllib.parse.quote(str(have["token"]), safe=""), quoted)
 
-    code, body, _status = _call(url, **opts)
+    code, body, _status = _call(url, **_token_timeout(opts))
     if code is None:
-        return _err("unreachable", "%s did not answer" % res["baseurl"])
+        return _err("unreachable", "%s did not answer to refreshjwt" % res["baseurl"], slow=1)
     code = _effective_code(code, body)
     if code == 401:
         return _err("revoked", "refreshjwt returned 401 - the token was not accepted")
     if code != 200:
-        return _err("httperror", "refreshjwt returned %s" % code)
+        return _err("httperror", "refreshjwt returned %s" % code, code=code)
 
     v = _ll_value(body)
     if not isinstance(v, dict) or not v.get("token"):
@@ -793,33 +1038,64 @@ def _sign_url(baseurl, command, token, user, res, **opts):
             % (baseurl, command, sep, h, urllib.parse.quote(str(user), safe="")), None)
 
 
+def _request_failed(info, key, err, tok=None):
+    """No usable token. tok: the token that was refused, the next call must not try
+    it again."""
+    info["errcode"] = err["error"]
+    info["message"] = err["message"]
+    if _is_temporary(err):
+        info["code"] = err.get("code")
+        return (None, info)
+    _pause_set(key, "", err["error"])
+    if tok:
+        _store_del_token(tok["serial"], tok["user"], tok["token"])
+    info["code"] = 401 if err["error"] == "badcredentials" else None
+    if err.get("slow"):
+        info["errcode"] = "tokentimeout"
+    return (None, info)
+
+
+def _renew(ms, key, tok, **opts):
+    """Renew a token that is about to end. Returns the token to use, or an error if
+    it has ended and there is no new one."""
+    left = int(tok["validUntil"]) - _lb.epoch2lox()
+    if left >= REFRESH_THRESHOLD:
+        return tok
+    if not tok.get("acquired"):
+        if _pause_blocks(key, _pause_all(key).get("renew"), "renew"):
+            return tok
+        if left <= 0:
+            new = get_token(ms, **dict(opts, force=1))
+            if not new["ok"]:
+                return new
+        else:
+            new = refresh_token(ms, **opts)
+            if not new["ok"]:
+                if not _is_temporary(new):
+                    _pause_set(key, "renew", new["error"])
+                return tok
+        tok = new
+        left = int(tok["validUntil"]) - _lb.epoch2lox()
+    # A brand-new token that ends soon: wrong clock. Use it, but not one per call.
+    if left < REFRESH_THRESHOLD:
+        _pause_set(key, "renew", "validuntil")
+    else:
+        _pause_clear(key, "renew")
+    return tok
+
+
 def request(ms, command, **opts):
     """Runs a Miniserver command with token authentication.
     Returns (content, info) - same keys as loxberry.io.mshttp_call2, plus
     errcode carrying the error code of this lib, and sent: 0 as long as only the
-    requests for token and key went out - the command itself was not sent then."""
+    requests for token and key went out - the command itself was not sent then.
+
+    errcode badcredentials: user and password were refused, do NOT try Basic Auth.
+    errcode paused, refused: no usable token, or this command was refused with it, a
+    moment ago. Nothing was sent, Basic Auth may work.
+    token_timeout: time limit for getting a token, if it differs from timeout."""
     info = {"code": None, "status": None, "error": 1, "message": "", "errcode": None,
             "sent": 0}
-
-    tok = get_token(ms, **opts)
-    if not tok["ok"]:
-        info["errcode"] = tok["error"]
-        info["message"] = tok["message"]
-        return (None, info)
-
-    left = int(tok["validUntil"]) - _lb.epoch2lox()
-    if left <= 0:
-        forced = dict(opts)
-        forced["force"] = 1
-        tok = get_token(ms, **forced)
-    elif left < REFRESH_THRESHOLD:
-        r = refresh_token(ms, **opts)
-        if r["ok"]:
-            tok = r
-    if not tok["ok"]:
-        info["errcode"] = tok["error"]
-        info["message"] = tok["message"]
-        return (None, info)
 
     res = _resolve_ms_probing(ms, **opts)
     if not res["ok"]:
@@ -827,16 +1103,52 @@ def request(ms, command, **opts):
         info["message"] = res["message"]
         return (None, info)
 
-    for attempt in (1, 2):
-        url, urlerr = _sign_url(res["baseurl"], command, tok["token"], tok["user"], res, **_call_opts(opts))
-        if not url:
-            info["errcode"] = urlerr["error"]
-            info["message"] = urlerr["message"]
+    key = _pause_key(res, opts)
+    pauses = _pause_all(key)
+    login = pauses.get("")
+    refused = bool(login) and login["reason"] == "badcredentials"
+    if refused and _pause_blocks(key, login):
+        info["code"] = 401
+        info["errcode"] = "badcredentials"
+        info["message"] = ("Miniserver %s refused user and password, %s"
+                           % (res["msnr"], _pause_text(login)))
+        return (None, info)
+
+    scopes = _command_scopes(command)
+    known = []
+    for scope in scopes:
+        entry = pauses.get(scope)
+        if _pause_blocks(key, entry, scope):
+            info["errcode"] = "refused"
+            info["message"] = "%s is refused with the token, %s" % (command, _pause_text(entry))
             return (None, info)
+        if entry:
+            known.append(scope)
+
+    tok = get_token(ms, **dict(opts, cached=1))
+    if not tok["ok"]:
+        if not refused and _pause_blocks(key, login):
+            info["errcode"] = "paused"
+            info["message"] = "%s, %s" % (login["reason"], _pause_text(login))
+            return (None, info)
+        tok = get_token(ms, **opts)
+        if not tok["ok"]:
+            return _request_failed(info, key, tok)
+
+    old = tok
+    tok = _renew(ms, key, tok, **opts)
+    if not tok["ok"]:
+        return _request_failed(info, key, tok, old)
+
+    while True:
+        url, urlerr = _sign_url(res["baseurl"], command, tok["token"], tok["user"], res,
+                                **_call_opts(opts))
+        if not url:
+            return _request_failed(info, key, urlerr, tok)
 
         # Nur hier duerfen Methode und Rumpf mit - plus Standard-Inhaltstyp
         cmdopts = dict(opts)
-        if str(cmdopts.get("method") or "").upper() == "POST"                 and not cmdopts.get("content_type"):
+        if str(cmdopts.get("method") or "").upper() == "POST" and not cmdopts.get("content_type"):
             cmdopts["content_type"] = "text/plain; charset=utf-8"
 
         info["sent"] = 1
@@ -852,26 +1164,30 @@ def request(ms, command, **opts):
 
         if code == 401:
             # The token may be gone on the Miniserver although validUntil still
-            # looks fine. Fetch a new one and retry ONCE.
-            if attempt == 1:
-                forced = dict(opts)
-                forced["force"] = 1
-                fresh = get_token(ms, **forced)
-                if fresh["ok"]:
-                    tok = fresh
-                    continue
-                info["errcode"] = fresh["error"]
-                info["message"] = fresh["message"]
-                return (None, info)
+            # looks fine. Fetch a new one and retry ONCE - unless it is a new one
+            # already, or there was no usable one a moment ago.
+            if not tok.get("acquired") and not (login and login["active"]):
+                fresh = get_token(ms, **dict(opts, force=1))
+                if not fresh["ok"]:
+                    return _request_failed(info, key, fresh, tok)
+                tok = fresh
+                continue
+            _pause_set(key, scopes[0], "revoked")
             info["errcode"] = "revoked"
-            info["message"] = "%s returned 401 twice - the token was revoked" % command
+            info["message"] = "%s returned 401 with a new token" % command
             return (None, info)
 
+        if refused:
+            _pause_clear(key)
         if code < 200 or code >= 300:
+            if code == 403:
+                _pause_set(key, scopes[1], "forbidden")
             info["errcode"] = "httperror"
             info["message"] = "%s FAILED - Error %s" % (command, code)
             return (None, info)
 
+        for scope in known:
+            _pause_clear(key, scope)
         info["error"] = 0
         info["message"] = "Request ok"
         return (body, info)

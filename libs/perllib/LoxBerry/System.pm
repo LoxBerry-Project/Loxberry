@@ -169,6 +169,7 @@ our $lbtheme;
 my $lang;
 my $country;
 my $cfgwasread;
+our $generaljson_id = '';	# version of the file that was read, see LoxBerry::Auth
 my %miniservers;
 my %binaries;
 my $lbtimezone;
@@ -550,6 +551,8 @@ sub read_generaljson
 	# my $cfg = new Config::Simple("$lbhomedir/config/system/general.cfg") or return undef;
 	require JSON;
 	my $cfg;
+	my @stat = stat("$lbsconfigdir/general.json");
+	$generaljson_id = @stat ? "$stat[9]-$stat[7]" : '';
 	eval {
 		$cfg = JSON::from_json( LoxBerry::System::read_file ( "$lbsconfigdir/general.json" ) );
 	};
