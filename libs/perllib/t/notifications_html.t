@@ -51,24 +51,39 @@ is( shown("'demo', 'infoonly', 'error'"), 'nothing',              'no notificati
 is( shown("'demo', 'unknown'"),           'nothing',              'no notification at all: nothing' );
 is( shown(''), 'TEXT-ERROR,TEXT-INFO,TEXT-OTHER', 'without a package: everything' );
 
-# Details link: a link to this LoxBerry itself is shown as path, every other link stays as it is
+# Details link: a link to this LoxBerry itself is shown as path, every other link stays as it is.
+# HOST, UPPER, PORT and OTHER stand for the host name (also in capitals), the port of the web server and another port.
 sub link_shown {
 	my ($link) = @_;
-	my $out = run( q{my $h = LoxBerry::System::lbhostname(); my $p = LoxBerry::System::lbwebserverport() || 80; my $l = '} . $link
-		. q{'; $l =~ s/HOST/$h/; $l =~ s/PORT/$p/; my $o = $p + 1; $l =~ s/OTHER/$o/;}
+	my $out = run( q{my $h = LoxBerry::System::lbhostname(); my $p = LoxBerry::System::lbwebserverport() || 80; my $o = $p + 1; my $l = '} . $link
+		. q{'; my $u = uc $h; $l =~ s/UPPER/$u/; $l =~ s/HOST/$h/; $l =~ s/PORT/$p/; $l =~ s/OTHER/$o/;}
 		. q{LoxBerry::Log::notify_ext({ PACKAGE => 'linkdemo', NAME => 'n', MESSAGE => 'TEXT-LINK', SEVERITY => 6, LINK => $l });}
-		. q{my $html = LoxBerry::Log::get_notifications_html('linkdemo', 'n') // ''; LoxBerry::Log::delete_notifications('linkdemo');}
-		. q{$html =~ s/\Q$h\E/HOST/g; $html =~ s/HOST:$o\b/HOST:OTHER/g; $html =~ s/HOST:$p\b/HOST:PORT/g; print "\nLINK[$1] TARGET[$2]\n" if $html =~ /btnlink"\s+href="([^"]*)" target="([^"]*)"/;} );
+		. q{my $html = LoxBerry::Log::get_notifications_html('linkdemo', 'n') // '';}
+		. q{my @n = LoxBerry::Log::get_notifications('linkdemo', 'n'); my $stored = ( @n == 1 and $n[0]->{LINK} eq $l ) ? 'as given' : 'CHANGED';}
+		. q{LoxBerry::Log::delete_notifications('linkdemo');}
+		. q{my ($href, $target) = $html =~ /btnlink"\s+href="([^"]*)" target="([^"]*)"/;}
+		# only the host part of the address is made neutral, so that a host name like "loxberry" does not hit other text
+		. q{if (defined $href) { $href =~ s{^(https?://)\Q$u\E(?=[:/.]|$)}{$1UPPER} if $u ne $h; $href =~ s{^(https?://)\Q$h\E(?=[:/.]|$)}{$1HOST}; $href =~ s{^(https?://(?:HOST|UPPER)):$o(?=/|$)}{$1:OTHER}; $href =~ s{^(https?://(?:HOST|UPPER)):$p(?=/|$)}{$1:PORT}; }}
+		. q{print "\nLINK[$href] TARGET[$target] STORED[$stored]\n" if defined $href;} );
 	return $out =~ /^(LINK\[.*)$/m ? $1 : 'no link';
 }
-is( link_shown('http://HOST:PORT/admin/system/healthcheck.cgi'), 'LINK[/admin/system/healthcheck.cgi] TARGET[_blank]', 'own host with port: path only' );
-is( link_shown('http://HOST:PORT/admin/system/main.cgi?a=1'),    'LINK[/admin/system/main.cgi?a=1] TARGET[_blank]',  'own host: query string kept' );
-is( link_shown('http://HOST:PORT'),                              'LINK[/] TARGET[_blank]',                           'own host without a path: /' );
-is( link_shown('http://HOST:OTHER/x'),                           'LINK[http://HOST:OTHER/x] TARGET[_blank]',         'own host, other port: unchanged' );
-is( link_shown('https://HOST/x'),                                'LINK[https://HOST/x] TARGET[_blank]',              'own host via https: unchanged' );
-is( link_shown('http://HOST.example.org/x'),                     'LINK[http://HOST.example.org/x] TARGET[_blank]',   'other host starting with the own name: unchanged' );
-is( link_shown('http://HOST:PORT//evil.example/x'),              'LINK[http://HOST:PORT//evil.example/x] TARGET[_blank]', 'path starting with //: unchanged' );
-is( link_shown('https://wiki.loxberry.de/start'),                'LINK[https://wiki.loxberry.de/start] TARGET[_blank]', 'external link: unchanged' );
-is( link_shown('/admin/plugins/x/index.cgi'),                    'LINK[/admin/plugins/x/index.cgi] TARGET[_self]',   'relative link: unchanged' );
+my $kept = 'STORED[as given]';    # the stored link (mail, Telegram) is never changed
+is( link_shown('http://HOST:PORT/admin/system/healthcheck.cgi'), "LINK[/admin/system/healthcheck.cgi] TARGET[_blank] $kept", 'own host with port: path only' );
+is( link_shown('http://HOST:PORT/admin/system/main.cgi?a=1'),    "LINK[/admin/system/main.cgi?a=1] TARGET[_blank] $kept",  'own host: query string kept' );
+is( link_shown('http://HOST:PORT'),                              "LINK[/] TARGET[_blank] $kept",                           'own host without a path: /' );
+is( link_shown('http://UPPER:PORT/x'),                           "LINK[/x] TARGET[_blank] $kept",                          'own host in capitals: path only' );
+is( link_shown('http://HOST:OTHER/x'),                           "LINK[http://HOST:OTHER/x] TARGET[_blank] $kept",         'own host, other port: unchanged' );
+is( link_shown('https://HOST/x'),                                "LINK[https://HOST/x] TARGET[_blank] $kept",              'own host via https: unchanged' );
+is( link_shown('http://HOST.example.org/x'),                     "LINK[http://HOST.example.org/x] TARGET[_blank] $kept",   'other host starting with the own name: unchanged' );
+is( link_shown('http://HOST:PORT//evil.example/x'),              "LINK[http://HOST:PORT//evil.example/x] TARGET[_blank] $kept", 'path starting with //: unchanged' );
+is( link_shown('http://HOST:PORT/\\\\evil.example/x'),           "LINK[http://HOST:PORT/\\evil.example/x] TARGET[_blank] $kept", 'path starting with /\\: unchanged' );
+is( link_shown('https://example.org/start'),                     "LINK[https://example.org/start] TARGET[_blank] $kept",   'external link: unchanged' );
+is( link_shown('/admin/plugins/x/index.cgi'),                    "LINK[/admin/plugins/x/index.cgi] TARGET[_self] $kept",   'relative link: unchanged' );
+
+# A link without a port belongs to this LoxBerry only when the web server runs on port 80 (the default here)
+my $noport = link_shown('http://HOST/x');
+like( $noport, qr{^LINK\[(?:/x|http://HOST/x)\] TARGET\[_blank\] \Q$kept\E$}, 'own host without a port' );
+is( $noport, "LINK[/x] TARGET[_blank] $kept", 'own host without a port, web server on port 80: path only' )
+	if run(q{print "\nPORT=" . ( LoxBerry::System::lbwebserverport() || 80 ) . "\n";}) =~ /^PORT=80$/m;
 
 done_testing();
