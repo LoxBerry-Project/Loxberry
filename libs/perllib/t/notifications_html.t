@@ -51,4 +51,24 @@ is( shown("'demo', 'infoonly', 'error'"), 'nothing',              'no notificati
 is( shown("'demo', 'unknown'"),           'nothing',              'no notification at all: nothing' );
 is( shown(''), 'TEXT-ERROR,TEXT-INFO,TEXT-OTHER', 'without a package: everything' );
 
+# Details link: a link to this LoxBerry itself is shown as path, every other link stays as it is
+sub link_shown {
+	my ($link) = @_;
+	my $out = run( q{my $h = LoxBerry::System::lbhostname(); my $p = LoxBerry::System::lbwebserverport() || 80; my $l = '} . $link
+		. q{'; $l =~ s/HOST/$h/; $l =~ s/PORT/$p/; my $o = $p + 1; $l =~ s/OTHER/$o/;}
+		. q{LoxBerry::Log::notify_ext({ PACKAGE => 'linkdemo', NAME => 'n', MESSAGE => 'TEXT-LINK', SEVERITY => 6, LINK => $l });}
+		. q{my $html = LoxBerry::Log::get_notifications_html('linkdemo', 'n') // ''; LoxBerry::Log::delete_notifications('linkdemo');}
+		. q{$html =~ s/\Q$h\E/HOST/g; $html =~ s/HOST:$o\b/HOST:OTHER/g; $html =~ s/HOST:$p\b/HOST:PORT/g; print "\nLINK[$1] TARGET[$2]\n" if $html =~ /btnlink"\s+href="([^"]*)" target="([^"]*)"/;} );
+	return $out =~ /^(LINK\[.*)$/m ? $1 : 'no link';
+}
+is( link_shown('http://HOST:PORT/admin/system/healthcheck.cgi'), 'LINK[/admin/system/healthcheck.cgi] TARGET[_blank]', 'own host with port: path only' );
+is( link_shown('http://HOST:PORT/admin/system/main.cgi?a=1'),    'LINK[/admin/system/main.cgi?a=1] TARGET[_blank]',  'own host: query string kept' );
+is( link_shown('http://HOST:PORT'),                              'LINK[/] TARGET[_blank]',                           'own host without a path: /' );
+is( link_shown('http://HOST:OTHER/x'),                           'LINK[http://HOST:OTHER/x] TARGET[_blank]',         'own host, other port: unchanged' );
+is( link_shown('https://HOST/x'),                                'LINK[https://HOST/x] TARGET[_blank]',              'own host via https: unchanged' );
+is( link_shown('http://HOST.example.org/x'),                     'LINK[http://HOST.example.org/x] TARGET[_blank]',   'other host starting with the own name: unchanged' );
+is( link_shown('http://HOST:PORT//evil.example/x'),              'LINK[http://HOST:PORT//evil.example/x] TARGET[_blank]', 'path starting with //: unchanged' );
+is( link_shown('https://wiki.loxberry.de/start'),                'LINK[https://wiki.loxberry.de/start] TARGET[_blank]', 'external link: unchanged' );
+is( link_shown('/admin/plugins/x/index.cgi'),                    'LINK[/admin/plugins/x/index.cgi] TARGET[_self]',   'relative link: unchanged' );
+
 done_testing();
