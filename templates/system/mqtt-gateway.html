@@ -1038,6 +1038,8 @@ $(function(){
             <button class="lb-btn lb-btn-sm mqttgw-discovery-refresh" id="btn_discovery_refresh" type="button" data-role="none" title="<TMPL_VAR MQTT.DISCOVERY_REFRESH>">&#x21bb;</button>
             <button class="lb-btn lb-btn-sm mqttgw-scan-btn" id="btn_ms_scan" type="button" data-role="none" title="<TMPL_VAR MQTT.SCAN_BTN_TOOLTIP>"><i class="pi pi-search"></i> <TMPL_VAR MQTT.SCAN_BTN></button>
             <span id="save_status" style="font-size:var(--lb-font-sm);margin-left:10px"></span>
+            <button class="lb-btn lb-btn-sm lb-btn-primary" id="btn_save_now" type="button" data-role="none" style="display:none"><i class="pi pi-save"></i> <TMPL_VAR MQTT.SAVE_NOW></button>
+            <label for="chk_autosave" title="<TMPL_VAR MQTT.AUTOSAVE_HINT>" style="font-size:var(--lb-font-sm);margin-left:10px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="chk_autosave" data-role="none" checked> <TMPL_VAR MQTT.AUTOSAVE_LABEL></label>
         </span>
     </div>
 
@@ -1117,7 +1119,8 @@ $(function() {
         resume:      '<TMPL_VAR MQTT.DISCOVERY_RESUME>',
         savePending: '<TMPL_VAR MQTT.SAVE_PENDING>',
         saveOk:      '<TMPL_VAR MQTT.SAVE_OK>',
-        saveError:   '<TMPL_VAR MQTT.SAVE_ERROR>'
+        saveError:   '<TMPL_VAR MQTT.SAVE_ERROR>',
+        saveUnsaved: '<TMPL_VAR MQTT.SAVE_UNSAVED>'
     };
     var _fwLang = {
         m404:  '<TMPL_VAR MQTT.V2_VI_MISSING_404>',
@@ -1337,13 +1340,36 @@ $(function() {
             setTimeout(function() { if (!isDirty) el.text(''); }, 3000);
         } else if (state === 'error') {
             el.text(_subLang.saveError).css('color','var(--lb-danger,red)');
+        } else if (state === 'unsaved') {
+            el.text(_subLang.saveUnsaved).css('color','var(--lb-warning,#b26a00)');
+        } else {
+            el.text('');
         }
+        $("#btn_save_now").toggle(!autoSave && isDirty);
     }
+
+    // Autosave (default) saves every change by itself. Without it the changes are kept
+    // in the page until "Save" is pressed. The choice is remembered in this browser.
+    var autoSave = true;
+    try { autoSave = localStorage.getItem('mqttgw_autosave') !== '0'; } catch (e) {}
+    $("#chk_autosave").prop('checked', autoSave).on('change', function() {
+        autoSave = $(this).prop('checked');
+        try { localStorage.setItem('mqttgw_autosave', autoSave ? '1' : '0'); } catch (e) {}
+        if (autoSave && isDirty) { showSaveStatus('pending'); clearTimeout(saveTimer); doSave(); }
+        else showSaveStatus(isDirty ? 'unsaved' : '');
+    });
+    $("#btn_save_now").on('click', function() {
+        if (!isDirty) return;
+        showSaveStatus('pending');
+        clearTimeout(saveTimer);
+        doSave();
+    });
 
     function markDirty() {
         isDirty = true;
-        showSaveStatus('pending');
         clearTimeout(saveTimer);
+        if (!autoSave) { showSaveStatus('unsaved'); return; }
+        showSaveStatus('pending');
         saveTimer = setTimeout(doSave, 1500);
     }
 
@@ -1364,7 +1390,13 @@ $(function() {
         });
     }
 
-    $(window).on('beforeunload', function() {
+    $(window).on('beforeunload', function(e) {
+        if (isDirty && !autoSave) {
+            // Unsaved changes: let the browser ask before the page is left
+            e.preventDefault();
+            e.returnValue = _subLang.saveUnsaved;
+            return _subLang.saveUnsaved;
+        }
         if (isDirty) {
             clearTimeout(saveTimer);
             navigator.sendBeacon(
