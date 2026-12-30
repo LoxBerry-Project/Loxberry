@@ -74,8 +74,17 @@ $background = 1 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) eq 'empty';
 $background = 1 if ( $ENV{HTTP_ACCEPT} // '' ) !~ m{text/html}i;
 $background = 0 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) =~ /^(?:document|iframe|frame)$/;
 
+# A session cookie the browser still holds but Apache cannot read (encrypted
+# with another key, e.g. after the key was created anew) has to go before
+# the sign-in: Apache up to 2.4.6x (Debian 11) sets no new cookie in that
+# case (httpd PR 56052), so the correct password would lead back to this
+# page every time. The browser only gets here from a protected page when it
+# has no valid session, and after signing out, so nothing valid is removed.
+my $drop_cookie = !$background && !$failed && ( $req ne '' || $cgi->param('loggedout') );
+
 print $cgi->header(
 	( $background ? ( -status => '401 Unauthorized' ) : () ),
+	( $drop_cookie ? ( -cookie => 'lbadmin=; Path=/admin; Max-Age=0; HttpOnly; SameSite=Lax' ) : () ),
 	-type          => 'text/html',
 	-charset       => 'utf-8',
 	-Cache_Control => 'no-store',
