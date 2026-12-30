@@ -1039,9 +1039,18 @@ $(function(){
             <button class="lb-btn lb-btn-sm mqttgw-scan-btn" id="btn_ms_scan" type="button" data-role="none" title="<TMPL_VAR MQTT.SCAN_BTN_TOOLTIP>"><i class="pi pi-search"></i> <TMPL_VAR MQTT.SCAN_BTN></button>
             <span id="save_status" style="font-size:var(--lb-font-sm);margin-left:10px"></span>
             <button class="lb-btn lb-btn-sm lb-btn-primary" id="btn_save_now" type="button" data-role="none" style="display:none"><i class="pi pi-save"></i> <TMPL_VAR MQTT.SAVE_NOW></button>
-            <label for="chk_autosave" title="<TMPL_VAR MQTT.AUTOSAVE_HINT>" style="font-size:var(--lb-font-sm);margin-left:10px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="chk_autosave" data-role="none" checked> <TMPL_VAR MQTT.AUTOSAVE_LABEL></label>
+            <label for="chk_autosave" title="<TMPL_VAR MQTT.AUTOSAVE_HINT>" style="display:inline-flex;align-items:center;gap:6px;vertical-align:middle;font-size:var(--lb-font-sm);margin:0 0 0 10px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="chk_autosave" data-role="none" style="margin:0" checked> <TMPL_VAR MQTT.AUTOSAVE_LABEL></label>
         </span>
     </div>
+
+    <!-- Unsaved changes (autosave off) -->
+    <details class="lb-collapsible mqttgw-group" id="unsaved_box" open style="display:none">
+        <summary><span class="mqttgw-expand-arrow"></span><strong><TMPL_VAR MQTT.UNSAVED_TITLE></strong>
+            <span class="mqttgw-group-count" id="unsaved_count"></span></summary>
+        <div class="lb-collapsible-content">
+            <ul id="unsaved_list" style="margin:0;padding-left:18px;font-size:var(--lb-font-sm);max-height:200px;overflow:auto"></ul>
+        </div>
+    </details>
 
     <!-- Ergebnis von "Miniserver scannen" -->
     <div class="mqttgw-status mqttgw-status-ok" id="scan_done_bar" style="display:none">
@@ -1120,7 +1129,11 @@ $(function() {
         savePending: '<TMPL_VAR MQTT.SAVE_PENDING>',
         saveOk:      '<TMPL_VAR MQTT.SAVE_OK>',
         saveError:   '<TMPL_VAR MQTT.SAVE_ERROR>',
-        saveUnsaved: '<TMPL_VAR MQTT.SAVE_UNSAVED>'
+        saveUnsaved: '<TMPL_VAR MQTT.SAVE_UNSAVED>',
+        unsavedAdded:   '<TMPL_VAR MQTT.UNSAVED_ADDED>',
+        unsavedRemoved: '<TMPL_VAR MQTT.UNSAVED_REMOVED>',
+        unsavedChanged: '<TMPL_VAR MQTT.UNSAVED_CHANGED>',
+        unsavedMore:    '<TMPL_VAR MQTT.UNSAVED_MORE>'
     };
     var _fwLang = {
         m404:  '<TMPL_VAR MQTT.V2_VI_MISSING_404>',
@@ -1341,11 +1354,49 @@ $(function() {
         } else if (state === 'error') {
             el.text(_subLang.saveError).css('color','var(--lb-danger,red)');
         } else if (state === 'unsaved') {
-            el.text(_subLang.saveUnsaved).css('color','var(--lb-warning,#b26a00)');
+            var changes = unsavedChanges();
+            if (!changes.length) { isDirty = false; el.text(''); }   // everything was changed back
+            else el.text(_subLang.saveUnsaved.replace('%s', changes.length)).css('color','var(--lb-warning,#b26a00)');
+            showUnsavedBox(changes);
         } else {
             el.text('');
         }
+        if (state !== 'unsaved') showUnsavedBox([]);
         $("#btn_save_now").toggle(!autoSave && isDirty);
+    }
+
+    // What differs from the state that was saved last: one entry per topic
+    var savedSubs = {};
+    function stableJson(v) {
+        if (Array.isArray(v)) return '[' + v.map(stableJson).join(',') + ']';
+        if (v && typeof v === 'object') {
+            return '{' + Object.keys(v).sort().map(function(k) { return JSON.stringify(k) + ':' + stableJson(v[k]); }).join(',') + '}';
+        }
+        return JSON.stringify(v === undefined ? null : v);
+    }
+    function snapshotSubs(list) {
+        savedSubs = {};
+        (list || []).forEach(function(s) { savedSubs[s.Id] = stableJson(s); });
+    }
+    function unsavedChanges() {
+        var cur = {}, out = [];
+        subscriptions.forEach(function(s) { cur[s.Id] = stableJson(s); });
+        Object.keys(cur).forEach(function(id) {
+            if (!(id in savedSubs)) out.push({ id: id, kind: 'added' });
+            else if (cur[id] !== savedSubs[id]) out.push({ id: id, kind: 'changed' });
+        });
+        Object.keys(savedSubs).forEach(function(id) { if (!(id in cur)) out.push({ id: id, kind: 'removed' }); });
+        return out;
+    }
+    function showUnsavedBox(changes) {
+        var max = 50, labels = { added: _subLang.unsavedAdded, removed: _subLang.unsavedRemoved, changed: _subLang.unsavedChanged };
+        var html = changes.slice(0, max).map(function(c) {
+            return '<li><code>' + escHtml(c.id) + '</code> &ndash; ' + escHtml(labels[c.kind]) + '</li>';
+        }).join('');
+        if (changes.length > max) html += '<li>' + escHtml(_subLang.unsavedMore.replace('%s', changes.length - max)) + '</li>';
+        $("#unsaved_list").html(html);
+        $("#unsaved_count").text('(' + changes.length + ')');
+        $("#unsaved_box").toggle(changes.length > 0 && !autoSave);
     }
 
     // Autosave (default) saves every change by itself. Without it the changes are kept
@@ -1374,13 +1425,15 @@ $(function() {
     }
 
     function doSave() {
+        var sentSubs;
         $.ajax({
             type: 'POST',
             url: 'ajax/ajax-mqtt.php?ajax=save_subscriptions',
             contentType: 'application/json; charset=UTF-8',
-            data: JSON.stringify({ Subscriptions: subscriptions })
+            data: (sentSubs = JSON.stringify({ Subscriptions: subscriptions }))
         })
         .done(function() {
+            snapshotSubs(JSON.parse(sentSubs).Subscriptions);
             isDirty = false;
             showSaveStatus('ok');
         })
@@ -1412,6 +1465,7 @@ $(function() {
     .done(function(resp) {
         var data = typeof resp === 'string' ? JSON.parse(resp) : resp;
         subscriptions = mqttgwNormalizeSubs(data.Subscriptions);
+        snapshotSubs(subscriptions);
     })
     .always(function() {
         startDiscovery();
