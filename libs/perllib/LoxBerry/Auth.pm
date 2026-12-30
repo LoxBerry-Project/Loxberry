@@ -830,11 +830,12 @@ sub _sign_url
 
 # Runs a Miniserver command with token authentication.
 # Returns ($content, \%info) - same keys as LoxBerry::IO::mshttp_call2, plus
-# errcode carrying the error code of this lib.
+# errcode carrying the error code of this lib, and sent: 0 as long as only the
+# requests for token and key went out - the command itself was not sent then.
 sub request
 {
 	my ($ms, $command, %opts) = @_;
-	my %info = ( code => undef, status => undef, error => 1, message => '', errcode => undef );
+	my %info = ( code => undef, status => undef, error => 1, message => '', errcode => undef, sent => 0 );
 
 	# method/content gehoeren nur an das Kommando, nicht an getkey2 & Co.
 	my %helper = _helper_opts(%opts);
@@ -883,6 +884,7 @@ sub request
 			$cmdopts{content_type} = 'text/plain; charset=utf-8';
 		}
 
+		$info{sent} = 1;
 		my ($code, $body, $status) = _call($url, %cmdopts);
 		if (!defined $code) {
 			$info{errcode} = 'unreachable';

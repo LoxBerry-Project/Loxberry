@@ -722,10 +722,12 @@ class LBAuth
 		return array($baseurl . $command . $sep . 'autht=' . $hash . '&user=' . rawurlencode($user), null);
 	}
 
-	// Returns array($content, $info) - same keys as mshttp_call2, plus errcode.
+	// Returns array($content, $info) - same keys as mshttp_call2, plus errcode, and
+	// sent: 0 as long as only the requests for token and key went out - the command
+	// itself was not sent then.
 	public static function request($ms, $command, $opts = array())
 	{
-		$info = array('code' => null, 'status' => null, 'error' => 1, 'message' => '', 'errcode' => null);
+		$info = array('code' => null, 'status' => null, 'error' => 1, 'message' => '', 'errcode' => null, 'sent' => 0);
 
 		// method/content gehoeren nur an das Kommando, nicht an getkey2 & Co.
 		$helper = self::_helper_opts($opts);
@@ -768,6 +770,7 @@ class LBAuth
 				$cmdopts['content_type'] = 'text/plain; charset=utf-8';
 			}
 
+			$info['sent'] = 1;
 			list($code, $body, $status) = self::_call($url, $cmdopts);
 			if ($code === null) {
 				$info['errcode'] = 'unreachable';

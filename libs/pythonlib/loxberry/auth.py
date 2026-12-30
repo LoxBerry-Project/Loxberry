@@ -790,8 +790,10 @@ def _sign_url(baseurl, command, token, user, res, **opts):
 def request(ms, command, **opts):
     """Runs a Miniserver command with token authentication.
     Returns (content, info) - same keys as loxberry.io.mshttp_call2, plus
-    errcode carrying the error code of this lib."""
-    info = {"code": None, "status": None, "error": 1, "message": "", "errcode": None}
+    errcode carrying the error code of this lib, and sent: 0 as long as only the
+    requests for token and key went out - the command itself was not sent then."""
+    info = {"code": None, "status": None, "error": 1, "message": "", "errcode": None,
+            "sent": 0}
 
     tok = get_token(ms, **opts)
     if not tok["ok"]:
@@ -831,6 +833,7 @@ def request(ms, command, **opts):
         if str(cmdopts.get("method") or "").upper() == "POST"                 and not cmdopts.get("content_type"):
             cmdopts["content_type"] = "text/plain; charset=utf-8"
 
+        info["sent"] = 1
         code, body, status = _call(url, **cmdopts)
         if code is None:
             info["errcode"] = "unreachable"

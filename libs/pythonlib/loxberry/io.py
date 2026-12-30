@@ -24,6 +24,7 @@ import json as _json
 import os
 import re
 import socket
+import sys
 import time as _time
 import urllib.parse
 
@@ -63,6 +64,35 @@ def _response_text(resp):
     return resp.text
 
 
+# Token authentication (#1211): a Miniserver with Authmethod "token" in
+# general.json is asked through loxberry.auth. _token_request() returns
+# (body, info) when the token path produced the answer, or None when the caller
+# has to use Basic Auth - because the Miniserver is not set to token, or
+# because the token could not be used (firmware too old, wrong password,
+# missing right, revoked ...). A command the Miniserver answered with an error
+# (e.g. 404 for an unknown input) and an unreachable Miniserver are NOT
+# repeated with Basic Auth - the password would not change that.
+_token_fallback_logged = set()
+
+
+def _token_request(msnr, command, timeout):
+    ms = _ms(msnr)
+    if ms is None or ms.get("Authmethod") != "token":
+        return None
+    from . import auth as _auth
+    body, info = _auth.request(msnr, command, timeout=timeout)
+    if not info.get("error"):
+        return (body, info)
+    errcode = info.get("errcode") or ""
+    if errcode == "unreachable" or (errcode == "httperror" and info.get("code") is not None):
+        return (body, info)
+    if str(msnr) not in _token_fallback_logged:
+        _token_fallback_logged.add(str(msnr))
+        sys.stderr.write("loxberry.io: token authentication at Miniserver %s not possible "
+                         "(%s: %s) - using Basic Auth\n" % (msnr, errcode, info.get("message")))
+    return None
+
+
 def mshttp_call(msnr, command):
     """Miniserver REST call. Returns (value, code, raw_response)."""
     return _mshttp_call(msnr, command)[:3]
@@ -86,21 +116,28 @@ def _mshttp_call(msnr, command):
     ms = _ms(msnr)
     if ms is None:
         return (None, 601, None, True)
-    url, auth = _split_url_credentials(ms["FullURI"])
-    url += command
-    try:
-        import requests
-        import urllib3
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    except ImportError:
-        return (None, None, None, True)
-    try:
-        resp = requests.get(url, auth=auth, timeout=1, verify=False)
-    except Exception as exc:
-        return (None, None, None, _not_connected(exc))
-    if resp.status_code < 200 or resp.status_code >= 300:
-        return (None, resp.status_code, None, resp.status_code >= 500)
-    raw = _response_text(resp)
+    tok = _token_request(msnr, command, 1)
+    if tok is not None:
+        raw, tinfo = tok
+        if tinfo.get("error"):
+            code = tinfo.get("code")
+            return (None, code, None, code >= 500 if code is not None else not tinfo.get("sent"))
+    else:
+        url, auth = _split_url_credentials(ms["FullURI"])
+        url += command
+        try:
+            import requests
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except ImportError:
+            return (None, None, None, True)
+        try:
+            resp = requests.get(url, auth=auth, timeout=1, verify=False)
+        except Exception as exc:
+            return (None, None, None, _not_connected(exc))
+        if resp.status_code < 200 or resp.status_code >= 300:
+            return (None, resp.status_code, None, resp.status_code >= 500)
+        raw = _response_text(resp)
     mv = re.search(r'value="(.*?)"', raw)
     mc = re.search(r'Code="(.*?)"', raw)
     return (mv.group(1) if mv else None, mc.group(1) if mc else None, raw, False)
@@ -115,28 +152,42 @@ def mshttp_call2(msnr, command, timeout=5, ssl_verify_mode=0,
         info.update(code=601, error=1,
                     message="Miniserver %s not found or configuration not finished" % msnr)
         return (None, info)
-    url, auth = _split_url_credentials(ms["FullURI"])
-    url += command
-    try:
-        import requests
-        import urllib3
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(url, auth=auth, timeout=timeout, verify=bool(ssl_verify_mode))
-    except Exception as exc:
-        info.update(code=None, error=1, message="Request failed: %s" % exc)
-        return (None, info)
+    # A download into a file keeps the unchanged bytes (image, backup), but
+    # loxberry.auth returns text only - so it always goes through Basic Auth.
+    tok = _token_request(msnr, command, timeout) if filename is None else None
+    if tok is not None:
+        content, tinfo = tok
+        info["code"] = tinfo.get("code")
+        info["status"] = tinfo.get("status") or tinfo.get("message")
+        info["authmethod"] = "token"
+        if tinfo.get("error"):
+            info["error"] = 1
+            info["message"] = "%s FAILED - Error %s: %s" % (command, info["code"], info["status"])
+            return (None, info)
+    else:
+        url, auth = _split_url_credentials(ms["FullURI"])
+        url += command
+        try:
+            import requests
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            resp = requests.get(url, auth=auth, timeout=timeout, verify=bool(ssl_verify_mode))
+        except Exception as exc:
+            info.update(code=None, error=1, message="Request failed: %s" % exc)
+            return (None, info)
 
-    info["code"] = resp.status_code
-    info["status"] = "%s %s" % (resp.status_code, resp.reason)
-    if resp.status_code < 200 or resp.status_code >= 300:
-        info["error"] = 1
-        info["message"] = "%s FAILED - Error %s: %s" % (command, resp.status_code, resp.reason)
-        return (None, info)
+        info["code"] = resp.status_code
+        info["status"] = "%s %s" % (resp.status_code, resp.reason)
+        info["authmethod"] = "basicauth"
+        if resp.status_code < 200 or resp.status_code >= 300:
+            info["error"] = 1
+            info["message"] = "%s FAILED - Error %s: %s" % (command, resp.status_code, resp.reason)
+            return (None, info)
+        content = _response_text(resp)
 
     # error=0 on success (PHP-style bugfix; the Perl master leaves it 1)
     info["error"] = 0
     info["message"] = "Request ok"
-    content = _response_text(resp)
     if filename is not None:
         try:
             # The unchanged bytes: the file may be binary (image, backup)
