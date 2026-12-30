@@ -78,7 +78,7 @@ class Clock:
 Clock.real = gw.time
 gw.time = Clock()
 gw.send_http = fake_send_http
-gw.send_udp_bundled = lambda host, port, pairs: udp.extend(n for n, _ in pairs)
+gw.send_udp_bundled = lambda host, port, pairs: udp.extend(n for n, _ in pairs) or [True] * len(pairs)
 gw.ms_mem_tick = lambda *a, **k: None
 
 

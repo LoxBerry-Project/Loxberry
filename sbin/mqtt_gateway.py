@@ -65,7 +65,7 @@ _stats_start_mono: float = 0.0   # loop.time() at startup  -> uptime
 _stats_start_epoch: int = 0      # wall clock at startup   -> startepoch
 _stat_msgin: int = 0             # MQTT messages received
 _stat_udpin: int = 0             # UDP IN datagrams received
-_stat_failed: int = 0            # failed HTTP sends
+_stat_failed: int = 0            # failed HTTP and UDP sends
 _stat_proc_sum: float = 0.0      # sum of delivery times (ms)
 _stat_proc_cnt: int = 0          # number of delivery times in the sum
 _stat_proc_max: float = 0.0      # slowest delivery of the interval (ms)
@@ -319,8 +319,10 @@ def parse_subscriptions(subs_data: dict) -> list:
     return result
 
 # ─── UDP OUT ──────────────────────────────────────────────────────────────────
-def _udp_out_send(host: str, port: int, packet: str) -> None:
+def _udp_out_send(host: str, port: int, packet: str) -> bool:
     """Send one UDP OUT packet, guarded against transient socket errors.
+    Returns False if the packet did not leave this LoxBerry. True does not mean
+    that it arrived - UDP has no reply.
 
     A raw sendto() can raise OSError (ENOBUFS, 'Network is unreachable',
     broken socket). Unguarded this propagated up through the send worker →
@@ -332,6 +334,7 @@ def _udp_out_send(host: str, port: int, packet: str) -> None:
             _udp_out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         _udp_out_sock.sendto(packet.encode("utf-8"), (host, port))
         LOGDEB(f"UDP → {host}:{port}: {packet!r}")
+        return True
     except OSError as exc:
         LOGERR(f"UDP OUT send failed → {host}:{port}: {exc}")
         if _udp_out_sock is not None:
@@ -340,28 +343,34 @@ def _udp_out_send(host: str, port: int, packet: str) -> None:
             except OSError:
                 pass
             _udp_out_sock = None
+        return False
 
 
 def send_udp_bundled(host: str, port: int,
-                     pairs: list[tuple[str, str]]) -> None:
+                     pairs: list[tuple[str, str]]) -> list[bool]:
     """Send vi_name=value pairs via UDP, bundled into packets up to 220 chars.
+    Returns one bool per pair: False if its packet could not be sent.
 
     Format per packet: 'MQTT: name1=val1 name2=val2 ' (trailing space per pair).
     A new packet is flushed whenever the next pair would exceed UDP_MAX chars.
     """
     if not host or not port or not pairs:
-        return
+        return [False] * len(pairs)
 
+    results: list[bool] = []
+    count = 0   # pairs in the current packet
     packet = UDP_PREFIX
     for vi_name, value in pairs:
         pair_str = f"{vi_name}={value} "
         if packet != UDP_PREFIX and len(packet) + len(pair_str) > UDP_MAX:
-            _udp_out_send(host, port, packet)
+            results += [_udp_out_send(host, port, packet)] * count
             packet = UDP_PREFIX
+            count = 0
         packet += pair_str
+        count += 1
 
-    if packet != UDP_PREFIX:
-        _udp_out_send(host, port, packet)
+    results += [_udp_out_send(host, port, packet)] * count
+    return results
 
 # ─── HTTP communication ───────────────────────────────────────────────────────
 async def send_http(session: aiohttp.ClientSession, ms: dict,
@@ -1532,7 +1541,16 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
     g           = _guard(ms_id)
     ms_mem_tick(session, ms_id)   # V1: forget hourly / after a miniserver restart
 
-    udp_pairs: list[tuple[str, str, str]] = []   # (vi_name, udp_name, value)
+    # (vi_name, udp_name, value, delivered by HTTP, reset after send)
+    udp_pairs: list[tuple[str, str, str, bool, bool]] = []
+
+    def schedule_reset(vi_name: str, udp_name: str | None) -> None:
+        # The reset job goes into this worker's OWN queue, so it is
+        # serialized behind all pending sends for the same miniserver.
+        async def _enqueue_reset(delay_ms=_reset_delay_ms):
+            await asyncio.sleep(delay_ms / 1000)
+            await queue.put({"type": "reset", "virtual_input": vi_name, "udp_name": udp_name})
+        asyncio.create_task(_enqueue_reset())
 
     for tup in job["sends"]:
         vi_name, udp_name, value, ms_list, noncached, resetaftersend = tup
@@ -1656,44 +1674,48 @@ async def _process_sends(session, ms_id: str, queue: asyncio.Queue,
                    f"HTTP skipped: {vi_name} = {value}")
 
         if udp_out:
-            udp_pairs.append((vi_name, udp_name, value))
-            delivered = True
+            udp_pairs.append((vi_name, udp_name, value, delivered, resetaftersend))
 
-        if delivered:
+        # Remember a UDP value already here, so that the dedup sees it if the job
+        # contains the VI twice. Taken back below if the packet cannot be sent.
+        if delivered or udp_out:
             pm["value"] = str(value)
 
         if delivered and resetaftersend:
-            # The reset job goes into this worker's OWN queue, so it is
-            # serialized behind all pending sends for the same miniserver.
-            async def _enqueue_reset(q=queue, vi=vi_name, udp=udp_name,
-                                     delay_ms=_reset_delay_ms):
-                await asyncio.sleep(delay_ms / 1000)
-                await q.put({"type": "reset", "virtual_input": vi, "udp_name": udp})
-            asyncio.create_task(_enqueue_reset())
+            schedule_reset(vi_name, udp_name)
 
     # Send all UDP pairs of this job as bundled packets and update the cache
     if _use_udp and udp_pairs:
         ms = _miniservers.get(ms_id)
         if ms and ms.get("ipaddress"):
-            send_udp_bundled(ms["ipaddress"], _udp_out_port,
-                             [(udp_n, val) for _, udp_n, val in udp_pairs])
-            _sent_since_summary += len(udp_pairs)
-            if force:
-                for _, udp_n, val in udp_pairs:
-                    LOGOK(f"Resend (UDP): {udp_n} = {val} → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
-            elif _loglevel >= 7:
-                LOGDEB(f"UDP sent: {len(udp_pairs)} VI(s) → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
-            for vi_n, _, val in udp_pairs:
+            results = send_udp_bundled(ms["ipaddress"], _udp_out_port,
+                                       [(p[1], p[2]) for p in udp_pairs])
+            for (vi_n, udp_n, val, http_ok, reset), ok in zip(udp_pairs, results):
                 e = _cache.get(vi_n)
                 if e:
                     pm = e.setdefault("per_ms", {}).setdefault(str(ms_id), make_per_ms_entry(val))
-                    pm["udp"] = make_udp_result()
+                    pm["udp"] = make_udp_result(ok)
+                    # Not sent at all: the next message goes out, also when unchanged.
+                    pm["value"] = str(val) if ok or http_ok else None
+                if ok:
+                    _sent_since_summary += 1
+                    if reset and not http_ok:
+                        schedule_reset(vi_n, udp_n)
+                    if force:
+                        LOGOK(f"Resend (UDP): {udp_n} = {val} → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
+                else:
+                    _stat_failed += 1
+                    if force:
+                        LOGWARN(f"Resend failed (UDP): {udp_n} → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
+            if not force and _loglevel >= 7:
+                LOGDEB(f"UDP sent: {sum(results)} of {len(results)} VI(s) → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
             status_event.set()
 
 
 async def _process_reset(session, ms_id: str, item: dict,
                          status_event: asyncio.Event) -> None:
     """Send the delayed '0' for a resetaftersend VI to this worker's miniserver."""
+    global _stat_failed
     vi_name  = item["virtual_input"]
     udp_name = item.get("udp_name", vi_name)
     ms = _miniservers.get(ms_id)
@@ -1717,12 +1739,12 @@ async def _process_reset(session, ms_id: str, item: dict,
     if action == "send":
         loop = asyncio.get_event_loop()
         t0 = loop.time()
-        ok, http_status = await send_http(session, ms, vi_name, "0")
-        http_outcome(ms_id, vi_name, ok, http_status,
+        http_ok, http_status = await send_http(session, ms, vi_name, "0")
+        http_outcome(ms_id, vi_name, http_ok, http_status,
                      (loop.time() - t0) * 1000, ms.get("fulluri", ""))
-        pm["http"] = make_http_result(ok, http_status)
+        pm["http"] = make_http_result(http_ok, http_status)
         status_event.set()
-        if ok:
+        if http_ok:
             LOGOK(f"Reset sent (HTTP): {vi_name} = 0 → MS{ms_id}")
         elif http_status in (401, 403) and _guard(ms_id).paused(time.monotonic()):
             # The 1 arrived, so the 0 has to follow after the pause.
@@ -1732,10 +1754,16 @@ async def _process_reset(session, ms_id: str, item: dict,
         await asyncio.sleep(0.01)   # 10 ms pause between requests to this MS
 
     if _use_udp and ms.get("ipaddress"):
-        send_udp_bundled(ms["ipaddress"], _udp_out_port, [(udp_name, "0")])
-        pm["udp"] = make_udp_result()
+        ok = all(send_udp_bundled(ms["ipaddress"], _udp_out_port, [(udp_name, "0")]))
+        pm["udp"] = make_udp_result(ok)
         status_event.set()
-        LOGOK(f"Reset sent (UDP): {udp_name} = 0 → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
+        if ok:
+            LOGOK(f"Reset sent (UDP): {udp_name} = 0 → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
+        else:
+            _stat_failed += 1
+            if action != "send" or not http_ok:
+                pm["value"] = None   # the 0 did not arrive
+            LOGWARN(f"Reset failed (UDP): {udp_name} → MS{ms_id} ({ms['ipaddress']}:{_udp_out_port})")
 
 
 def _ensure_ms_workers() -> None:
@@ -2187,10 +2215,10 @@ def make_http_result(ok: bool, http_status: int | None) -> dict:
         "last_sent_epoch": int(now.timestamp()),
     }
 
-def make_udp_result() -> dict:
+def make_udp_result(ok: bool) -> dict:
     now = datetime.now()
     return {
-        "status":          "sent_ok",
+        "status":          "sent_ok" if ok else "send_failed",
         "last_sent":       now.isoformat(timespec="seconds"),
         "last_sent_epoch": int(now.timestamp()),
     }
@@ -2267,7 +2295,7 @@ async def _stats_publisher() -> None:
             "msgin":         msgin,                                   # MQTT messages received
             "udpin":         udpin,                                   # UDP IN datagrams
             "msgsent":       sent,                                    # values sent to miniservers
-            "msgfailed":     failed,                                  # failed HTTP sends
+            "msgfailed":     failed,                                  # failed HTTP and UDP sends
             "procmsavg":     round(psum / pcnt, 1) if pcnt else 0,     # avg delivery time (ms)
             "procmsmax":     round(pmax, 1),                          # slowest delivery (ms)
             "queuemax":      qmax,                                    # deepest backlog
