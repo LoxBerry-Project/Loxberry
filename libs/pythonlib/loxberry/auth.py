@@ -259,6 +259,12 @@ def _store_put_token(serial, user, msmeta, tokendata):
         entry = data.setdefault(serial, {})
         entry.update(msmeta)
         entry.setdefault("users", {})[user] = dict(tokendata)
+        # A number belongs to one Miniserver. After an exchange the old serial would
+        # be found first, and its token be refused, in every new process.
+        for other in data:
+            if (other != serial and msmeta.get("msnr") is not None
+                    and str(data[other].get("msnr")) == str(msmeta["msnr"])):
+                del data[other]["msnr"]
 
     return _store_update(_cb)
 

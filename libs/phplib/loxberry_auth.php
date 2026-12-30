@@ -232,6 +232,14 @@ class LBAuth
 			foreach ($msmeta as $k => $v) { $data[$serial][$k] = $v; }
 			if (!isset($data[$serial]['users'])) { $data[$serial]['users'] = array(); }
 			$data[$serial]['users'][$user] = $tokendata;
+			// A number belongs to one Miniserver. After an exchange the old serial
+			// would be found first, and its token be refused, in every new process.
+			foreach (array_keys($data) as $other) {
+				if ((string)$other !== (string)$serial && isset($msmeta['msnr'], $data[$other]['msnr'])
+				    && (string)$data[$other]['msnr'] === (string)$msmeta['msnr']) {
+					unset($data[$other]['msnr']);
+				}
+			}
 		});
 	}
 

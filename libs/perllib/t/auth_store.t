@@ -105,6 +105,13 @@ LoxBerry::Auth::_store_update( sub {
 } );
 is_deeply( $seen, [ 'AB:CD:EF:01:02:03', 'AB:CD:EF:01:02:04' ], 'update sieht beide Miniserver' );
 
+# --- Getauschter Miniserver: die Nummer gehört nur noch zur neuen Seriennummer
+LoxBerry::Auth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry', { msnr => 1 }, \%tok);
+LoxBerry::Auth::_store_put_token('AB:CD:EF:01:02:04', 'loxberry', { msnr => 2 }, \%tok);
+LoxBerry::Auth::_store_put_token('FF:CD:EF:01:02:05', 'loxberry', { msnr => 1 }, \%tok);
+is( ( LoxBerry::Auth::_serial_from_store(1) )[0], 'FF:CD:EF:01:02:05', 'Nummer 1 zeigt auf den neuen Miniserver' );
+is( ( LoxBerry::Auth::_serial_from_store(2) )[0], 'AB:CD:EF:01:02:04', 'Nummer 2 bleibt unverändert' );
+
 # --- Kaputte Datei bringt nichts zum Absturz -------------------------------
 open( my $fh, '>', "$dir/tokens.json" ) or die;
 print $fh "{ das ist kein json";

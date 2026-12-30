@@ -283,6 +283,12 @@ sub _store_put_token
 		}
 		$data->{$serial}{users} = {} if (! exists $data->{$serial}{users});
 		$data->{$serial}{users}{$user} = { %$tokendata };
+		# A number belongs to one Miniserver. After an exchange the old serial would
+		# be found first, and its token be refused, in every new process.
+		foreach my $other (grep { $_ ne $serial } keys %$data) {
+			delete $data->{$other}{msnr} if (defined $msmeta->{msnr} and defined $data->{$other}{msnr}
+				and $data->{$other}{msnr} eq $msmeta->{msnr});
+		}
 		return;
 	} );
 }

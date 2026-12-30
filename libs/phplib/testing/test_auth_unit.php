@@ -148,6 +148,14 @@ $g2 = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'loxberry');
 t_is( $g2['token'], 'def456', 'neuer Token gelesen' );
 
 LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'sortmgr', $msmeta, $tok);
+
+// Getauschter Miniserver: die Nummer gehoert nur noch zur neuen Seriennummer
+LBAuth::_store_put_token('AB:CD:EF:01:02:04', 'loxberry', array('msnr' => 2), $tok);
+LBAuth::_store_put_token('FF:CD:EF:01:02:05', 'loxberry', array('msnr' => $msmeta['msnr']), $tok);
+$swap = LBAuth::_store_read();
+t_is( isset($swap['AB:CD:EF:01:02:03']['msnr']), false, 'Tausch: alte Seriennummer verliert die Nummer' );
+t_is( $swap['AB:CD:EF:01:02:04']['msnr'], 2, 'Tausch: anderer Miniserver unveraendert' );
+LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'sortmgr', $msmeta, $tok);
 $gs = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'sortmgr');
 $gl = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'loxberry');
 t_is( $gs['token'], 'abc123', 'zweiter Benutzer' );
