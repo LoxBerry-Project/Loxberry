@@ -20,10 +20,15 @@ my $cgi = CGI->new;
 # escape() only encodes '%' and a few other characters, not '&' and '=', so
 # the query string of the requested page is everything after "&qs=". A '+' is
 # not encoded either and has to stay a '+', so only %XX is decoded here.
+# For the same reason "loggedout=1" inside the query string of the requested
+# page would look like a parameter of this page, so it only counts as the
+# whole query string.
+my $query = $ENV{QUERY_STRING} // '';
 my ( $req, $qs ) = ( '', '' );
-if ( ( $ENV{QUERY_STRING} // '' ) =~ /^req=([^&]*)&qs=(.*)$/s ) {
+if ( $query =~ /^req=([^&]*)&qs=(.*)$/s ) {
 	( $req, $qs ) = ( pct_decode($1), pct_decode($2) );
 }
+my $loggedout = $query eq 'loggedout=1' ? 1 : 0;
 
 my $failed = 0;
 my $target = '';
@@ -33,8 +38,11 @@ if ( $req =~ m{^/admin/dologin$} ) {
 	# The page that was requested originally travels in t=
 	$failed = 1;
 	$target = $qs =~ /(?:^|&)t=([^&]*)/ ? pct_decode($1) : '';
-} elsif ( $req ne '' ) {
-	$target = $req . ( $qs ne '' ? "?$qs" : '' );
+} elsif ( $req ne '' and $req !~ m{[\x00-\x1f\\]} and $req !~ m{^/admin/(?:dologin|logout)(?:[/?]|$)}i ) {
+	# Apache passes the path decoded. It goes back into an address, so a
+	# space, '?', '#' or '%' in a file name has to be encoded again.
+	( my $path = $req ) =~ s/([^A-Za-z0-9\/._~!\$&'()*+,;=:@-])/sprintf '%%%02X', ord $1/ge;
+	$target = $path . ( $qs ne '' ? "?$qs" : '' );
 }
 $target = $default_target if !target_ok($target);
 
@@ -44,7 +52,13 @@ my $template = HTML::Template->new(
 	loop_context_vars => 1,
 	die_on_bad_params => 0,
 );
-my %SL = LoxBerry::System::readlanguage($template);
+# The login page has to appear even if general.json is damaged: without it
+# nobody could sign in to repair it. The texts are English then.
+my $lang = 'en';
+if ( !eval { LoxBerry::System::read_generaljson(); $lang = LoxBerry::System::lblanguage(); 1 } ) {
+	$LoxBerry::System::lang = 'en';
+}
+my %SL = eval { LoxBerry::System::readlanguage($template) };
 
 my $theme = $LoxBerry::System::lbtheme // 'soft-rounded';
 $theme = 'soft-rounded' unless $theme =~ /^(soft-rounded|clean-admin|glass|classic-lb)$/;
@@ -53,13 +67,13 @@ my $friendlyname = eval { LoxBerry::System::lbfriendlyname() } // '';
 my $hostname     = eval { LoxBerry::System::lbhostname() }     // '';
 
 $template->param(
-	LANG         => LoxBerry::System::lblanguage(),
+	LANG         => $lang,
 	THEME_CLASS  => "theme-$theme",
 	THEME_FILE   => "theme-$theme.css",
 	TARGET       => $target,
 	TARGET_URL   => CGI::escape($target),
 	FAILED       => $failed,
-	LOGGEDOUT    => ( $cgi->param('loggedout') ? 1 : 0 ),
+	LOGGEDOUT    => $loggedout,
 	LBNAME       => ( $friendlyname ne '' ? $friendlyname : $hostname ),
 );
 
@@ -74,17 +88,8 @@ $background = 1 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) eq 'empty';
 $background = 1 if ( $ENV{HTTP_ACCEPT} // '' ) !~ m{text/html}i;
 $background = 0 if lc( $ENV{HTTP_SEC_FETCH_DEST} // '' ) =~ /^(?:document|iframe|frame)$/;
 
-# A session cookie the browser still holds but Apache cannot read (encrypted
-# with another key, e.g. after the key was created anew) has to go before
-# the sign-in: Apache up to 2.4.6x (Debian 11) sets no new cookie in that
-# case (httpd PR 56052), so the correct password would lead back to this
-# page every time. The browser only gets here from a protected page when it
-# has no valid session, and after signing out, so nothing valid is removed.
-my $drop_cookie = !$background && !$failed && ( $req ne '' || $cgi->param('loggedout') );
-
 print $cgi->header(
 	( $background ? ( -status => '401 Unauthorized' ) : () ),
-	( $drop_cookie ? ( -cookie => 'lbadmin=; Path=/admin; Max-Age=0; HttpOnly; SameSite=Lax' ) : () ),
 	-type          => 'text/html',
 	-charset       => 'utf-8',
 	-Cache_Control => 'no-store',
@@ -100,8 +105,12 @@ sub target_ok
 	my ($t) = @_;
 	return 0 if !defined $t or $t eq '';
 	return 0 if $t !~ m{^/admin/};
-	return 0 if $t =~ m{[\x00-\x1f\\]};
-	return 0 if $t =~ m{^/admin/(?:dologin|logout)(?:$|\?)};
+	return 0 if $t =~ m{[\x00-\x1f\\#]};
+	# Not the handlers themselves, in any spelling Apache would map to them
+	# (/admin/logout/x, /admin//logout, /admin/./logout, /admin/%6cogout)
+	my ($path) = $t =~ m{^([^?]*)};
+	return 0 if $path =~ m{//|/\.\.?(?:/|$)|%(?:2[ef]|5c|[46][0-9a-f]|[57][0-9a])}i;
+	return 0 if $path =~ m{^/admin/(?:dologin|logout)(?:/|$)}i;
 	return 1;
 }
 

@@ -10,10 +10,10 @@
 # Whoever can read the key can decrypt a cookie. Therefore the key is NOT kept
 # below /opt/loxberry: config/system belongs to the user loxberry (plugins run
 # as that user), and resetpermissions.sh hands every file there to loxberry.
-# /etc/loxberry is created for root only. The key is not part of a LoxBerry
-# backup; a restored system simply gets a new one (everybody signs in again).
-# A cloned SD card image has the same key as its source - delete the key file
-# and restart Apache to get a new one.
+# /etc/loxberry is created for root only. The LoxBerry backup (clone_sd)
+# copies the whole system, so a restored or cloned LoxBerry has the same key
+# as its source - delete the key file and restart Apache to get a new one
+# (everybody signs in again).
 #
 # Usage: apache-session-secret.sh [keyfile]
 
@@ -36,10 +36,25 @@ fi
 
 if [ ! -s "$KEYFILE" ] || [ ! -r "$KEYFILE" ]; then
 	# Read-only or full filesystem, or not started as root (apache2ctl
-	# configtest as another user): hand out a passphrase that is not stored.
-	# If Apache runs with it, logins end with every Apache restart.
+	# configtest as another user): hand out a temporary passphrase. Apache
+	# asks once for every place the login is configured for (pages, terminal)
+	# and again with every reload, and all of them need the same one, so it
+	# is kept in /run (root only, gone with the next boot) if possible.
 	echo "apache-session-secret.sh: cannot read or create $KEYFILE, using a temporary passphrase" >&2
-	newkey
+	RUNFILE="/run/loxberry-apache-session.key"
+	if [ ! -s "$RUNFILE" ] && [ ! -L "$RUNFILE" ]; then
+		umask 077
+		TMPFILE=$(mktemp "$RUNFILE.XXXXXX" 2>/dev/null)
+		if [ -n "$TMPFILE" ]; then
+			newkey > "$TMPFILE" && [ -s "$TMPFILE" ] && mv -f "$TMPFILE" "$RUNFILE"
+			rm -f "$TMPFILE"
+		fi
+	fi
+	if [ -s "$RUNFILE" ] && [ -r "$RUNFILE" ] && [ ! -L "$RUNFILE" ]; then
+		cat "$RUNFILE"
+	else
+		newkey
+	fi
 	exit 0
 fi
 
