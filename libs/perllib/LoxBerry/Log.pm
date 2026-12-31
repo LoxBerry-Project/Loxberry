@@ -1328,6 +1328,26 @@ sub notify_mqtt_publish
 
 
 # INTERNAL FUNCTIONS
+# Notification texts arrive as UTF-8 bytes (Perl without "use utf8", PHP, Bash, the
+# MQTT gateway) or as characters ("use utf8", Python library). The database takes
+# characters, pages and mail provider take UTF-8 bytes - see the two functions below.
+# Valid UTF-8 counts as bytes; anything else already is a character string.
+sub notify_chars
+{
+	my ($s) = @_;
+	return $s if (!defined $s or ref($s) or $s !~ /[^\x00-\x7F]/);
+	my $copy = $s;
+	return $copy if (utf8::downgrade($copy, 1) and utf8::decode($copy));
+	return $s;
+}
+
+sub notify_bytes
+{
+	my $s = notify_chars(@_);
+	utf8::encode($s) if (defined $s and !ref($s) and $s =~ /[^\x00-\x7F]/);
+	return $s;
+}
+
 sub notify_init_database
 {
 
@@ -1391,6 +1411,9 @@ sub notify_insert_notification
 	$p{MESSAGE} =~ s/<p>/\\n/g;
 	$p{MESSAGE} =~ s/<.+?>//g;
 	
+	# %p is a copy, the caller's data stays as it is. PACKAGE and NAME are stored as
+	# handed over: the queries which select by them have to match, old entries included
+	$p{$_} = notify_chars($p{$_}) foreach (grep { $_ ne 'PACKAGE' and $_ ne 'NAME' } keys %p);
 	
 	# Start transaction
 	$dbh->do("BEGIN TRANSACTION;"); 
@@ -1477,6 +1500,7 @@ sub notify_send_mail
 	
 	require JSON;
 	
+	$_ = notify_bytes($_) foreach (values %p);
 	my $options_json = quotemeta(JSON::to_json(\%p) ) ;
 	
 	my ($exitcode, $output) = LoxBerry::System::execute("$LoxBerry::System::lbssbindir/notifyproviders/email.pl $options_json");
@@ -1670,7 +1694,9 @@ sub get_notifications
 		require Time::Piece;
 		my %notification;
 		my $dateobj = Time::Piece->strptime($key->{'timestamp'}, "%Y-%m-%d %H:%M:%S");
-		my $contenthtml = $key->{'MESSAGE'};
+		# Also covers entries which older versions have stored double encoded
+		my $content = notify_bytes($key->{'MESSAGE'});
+		my $contenthtml = $content;
 		$contenthtml = HTML::Entities::encode_entities($contenthtml, '<>&"');
 		$contenthtml =~ s/\n/<br>\n/g;
 		
@@ -1680,14 +1706,14 @@ sub get_notifications
 		$notification{'NAME'} = $key->{'NAME'};
 		$notification{'SEVERITY'} = $key->{'SEVERITY'};
 		$notification{'KEY'} = $key->{'notifykey'};
-		$notification{'CONTENTRAW'} =  $key->{'MESSAGE'};
+		$notification{'CONTENTRAW'} =  $content;
 		$notification{'CONTENTHTML'} =  $contenthtml;
 		
 		my $qu_attr = "SELECT * FROM notifications_attr WHERE keyref = '$key->{'notifykey'}';";
 		my @attribs = $dbh->selectall_array($qu_attr);
 		if (@attribs) {
 			foreach my $attrib (@attribs) {
-				$notification{@$attrib[1]} =  @$attrib[2];
+				$notification{@$attrib[1]} =  notify_bytes(@$attrib[2]);
 				# print STDERR "Attrib: 0:" . @$attrib[0] . " 1:" . @$attrib[1] . " 2:" . @$attrib[2] . "\n";
 			}
 		}
@@ -1921,7 +1947,7 @@ sub get_notifications_html
 		}
 		else {
 			$notification{ICONURI} = '/system/images/LB_64.png';
-			$notification{TITLE} = ucfirst($not->{PACKAGE}) . ' / ' . ucfirst($not->{NAME});
+			$notification{TITLE} = notify_bytes(ucfirst(notify_chars($not->{PACKAGE})) . ' / ' . ucfirst(notify_chars($not->{NAME})));
 		}
 		
 		my $logfilepath;
