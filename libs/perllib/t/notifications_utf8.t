@@ -145,4 +145,61 @@ like( $html, qr{lb-notify-message">Preis 5 \xe2\x82\xac<}, 'whole list: euro sig
 is( scalar( () = $html =~ /Geb\xc3\xa4ude/g ), 6, 'whole list: all entries with this word, the old one included' );
 is( ( db()->selectrow_array("SELECT message FROM notifications WHERE name = 'old'") )[0], $old, 'old entry unchanged in the database' );
 
+# PACKAGE and NAME with umlauts: the functions which select by them have to find
+# the entry again, and page and JSON show them encoded once
+sub found {
+	my ($package, $name) = @_;
+	return run( "my \@l = get_notifications($package, $name); my \@c = get_notification_count($package, $name);"
+		. q{ print scalar(@l), ' ', $c[2];} );
+}
+sub left { return ( db()->selectrow_array( 'SELECT count(*) FROM notifications WHERE package IN (?, ?)', undef, @_ ) )[0] }
+
+my %caller = (
+	bytes => sub { return literal( encode( 'UTF-8', shift ) ) },
+	chars => sub { return 'do { my $s = ' . literal(shift) . '; utf8::upgrade($s); $s }' },
+);
+foreach my $kind ( sort keys %caller ) {
+	my $lit = $caller{$kind};
+	# package name, stored form of the package name
+	foreach my $package ( "names$kind", "K\x{fc}che$kind" ) {
+		my $stored = ( $kind eq 'bytes' ) ? decode( 'ISO-8859-1', encode( 'UTF-8', $package ) ) : $package;
+		my $p = $lit->($package);
+		my $n = $lit->("B\x{fc}ro");
+		my $label = encode( 'UTF-8', "$kind $package" );
+		run( "notify($p, $n, 'x', 1); notify($p, 'other', 'x');" );
+		is( found( $p, $n ), '1 1', "$label: read and counted by name" );
+		is( found( $p, 'undef' ), '2 2', "$label: read and counted by package" );
+
+		my $html = run("print LoxBerry::Log::get_notifications_html($p, $n);");
+		my $title = encode( 'UTF-8', ucfirst($package) . " / B\x{fc}ro" );
+		like( $html, qr/data-title="\Q$title\E"/, "$label: title on the page" );
+
+		if ( $kind eq 'bytes' ) {
+			my $query = 'package=' . urlenc( encode( 'UTF-8', $package ) ) . '&name=' . urlenc( encode( 'UTF-8', "B\x{fc}ro" ) );
+			foreach my $action (qw(get_notifications get_notification_count)) {
+				my $json = ajax("action=$action&$query");
+				$json =~ s/^.*?\r?\n\r?\n//s;
+				my $r = eval { JSON->new->utf8->decode($json) } || [];
+				if ( $action eq 'get_notifications' ) {
+					is( $r->[0]{NAME}, "B\x{fc}ro", "$label: AJAX list, name in the JSON" );
+				}
+				else {
+					is( $r->[2], 1, "$label: AJAX count" );
+				}
+			}
+		}
+		else {
+			my $json = ajax('action=get_notifications');
+			$json =~ s/^.*?\r?\n\r?\n//s;
+			my $r = eval { JSON->new->utf8->decode($json) };
+			ok( $r && ( grep { $_->{NAME} eq "B\x{fc}ro" } @$r ), "$label: AJAX list, name in the JSON" );
+		}
+
+		run("delete_notifications($p, $n);");
+		is( left( $package, $stored ), 1, "$label: delete by name removes exactly this one" );
+		run("delete_notifications($p);");
+		is( left( $package, $stored ), 0, "$label: delete by package" );
+	}
+}
+
 done_testing();

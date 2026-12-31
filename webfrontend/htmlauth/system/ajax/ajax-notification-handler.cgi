@@ -73,6 +73,11 @@ sub getnotifications
 					
 	my @notifications = get_notifications($R::package, $R::name);
 	
+	# PACKAGE and NAME are stored as handed over, the JSON has to be UTF-8 in any case
+	foreach my $n (@notifications) {
+		$n->{$_} = LoxBerry::Log::notify_bytes($n->{$_}) foreach (qw(PACKAGE NAME));
+	}
+	
 	print JSON->new->encode(\@notifications);
 	
 	exit;

@@ -1411,8 +1411,9 @@ sub notify_insert_notification
 	$p{MESSAGE} =~ s/<p>/\\n/g;
 	$p{MESSAGE} =~ s/<.+?>//g;
 	
-	# %p is a copy, the caller's data stays as it is
-	$_ = notify_chars($_) foreach (values %p);
+	# %p is a copy, the caller's data stays as it is. PACKAGE and NAME are stored as
+	# handed over: the queries which select by them have to match, old entries included
+	$p{$_} = notify_chars($p{$_}) foreach (grep { $_ ne 'PACKAGE' and $_ ne 'NAME' } keys %p);
 	
 	# Start transaction
 	$dbh->do("BEGIN TRANSACTION;"); 
@@ -1946,7 +1947,7 @@ sub get_notifications_html
 		}
 		else {
 			$notification{ICONURI} = '/system/images/LB_64.png';
-			$notification{TITLE} = ucfirst($not->{PACKAGE}) . ' / ' . ucfirst($not->{NAME});
+			$notification{TITLE} = notify_bytes(ucfirst(notify_chars($not->{PACKAGE})) . ' / ' . ucfirst(notify_chars($not->{NAME})));
 		}
 		
 		my $logfilepath;
