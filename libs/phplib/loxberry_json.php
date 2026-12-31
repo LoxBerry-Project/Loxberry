@@ -38,8 +38,16 @@ class LBJSON
 			return;
 		} else {
 			// echo "  Something changed.\n";
-			$writeerror = file_put_contents($this->filename, json_encode($this->slave, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), LOCK_EX);
-			if ($writeerror === FALSE) {
+			$jsonstr = (string) json_encode($this->slave, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+			// Open an existing file without creating it: file_put_contents would create it (O_CREAT),
+			// and then the kernel (fs.protected_regular) refuses root a file of loxberry in /dev/shm or /tmp
+			$fh = @fopen($this->filename, 'r+') ?: fopen($this->filename, 'c');
+			$written = false;
+			if ($fh !== false) {
+				$written = flock($fh, LOCK_EX) && ftruncate($fh, 0) && fwrite($fh, $jsonstr) === strlen($jsonstr);
+				fclose($fh);
+			}
+			if (!$written) {
 				error_log("loxberry_json: write: ERROR writing file " . $this->filename );
 			}
 		}

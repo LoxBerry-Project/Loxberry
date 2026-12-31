@@ -158,5 +158,14 @@ with LoxBerryJSON() as j:
 }
 is( eval { decode_json( read_file("$shm/lock.json") )->{a} }, 2, 'LoxBerryJSON with lockexclusive writes the file' );
 
+# LBJSON in PHP (#1756): existing and new file
+write_file( "$shm/lbjson.json", '{"a": 1, "long": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}' );
+chown $user, $user, "$shm/lbjson.json";
+system( 'php', '-d', "include_path=$home/libs/phplib", '-r', "require 'loxberry_json.php'; \$j = new LBJSON('$shm/lbjson.json'); \$j->slave->a = 2; unset(\$j->slave->long); \$j->write();" );
+is_deeply( eval { decode_json( read_file("$shm/lbjson.json") ) }, { a => 2 }, 'LBJSON in PHP writes the file of another user' );
+is( ( stat "$shm/lbjson.json" )[4], $user, 'LBJSON in PHP: owner is unchanged' );
+system( 'php', '-d', "include_path=$home/libs/phplib", '-r', "require 'loxberry_json.php'; \$j = new LBJSON('$shm/lbjson.json'); \$j->filename('$shm/lbjson_new.json'); \$j->slave->a = 3; \$j->write();" );
+is( eval { decode_json( read_file("$shm/lbjson_new.json") )->{a} }, 3, 'LBJSON in PHP creates a missing file' );
+
 diag( read_file("$home/stderr.log") ) if !Test::More->builder->is_passing;
 done_testing();
