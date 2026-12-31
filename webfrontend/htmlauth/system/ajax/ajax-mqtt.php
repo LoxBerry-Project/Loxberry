@@ -389,25 +389,42 @@ elseif ( $ajax == 'save_subscriptions_v2' ) {
 elseif ( $ajax == 'get_subscriptions' ) {
     $fullcfgfile = LBSCONFIGDIR.'/subscriptions.json';
     header('Content-Type: application/json');
+    $cfg = array();
     if (file_exists($fullcfgfile)) {
-        $cfg = json_decode(file_get_contents($fullcfgfile), true);
-        echo json_encode($cfg ?: array('Subscriptions' => array()));
-    } else {
-        echo json_encode(array('Subscriptions' => array()));
+        $content = @file_get_contents($fullcfgfile);
+        $cfg = ($content !== false && trim($content) === '') ? array() : json_decode((string)$content, true);
+        // A file that cannot be read must not look like an empty list: the page
+        // stores the whole list and would overwrite all subscriptions.
+        if (!is_array($cfg)) {
+            error_log("mqtt-ajax: Could not read $fullcfgfile");
+            http_response_code(500);
+            echo json_encode(array('error' => 'subscriptions.json cannot be read'));
+            exit;
+        }
     }
+    if (!isset($cfg['Subscriptions'])) $cfg['Subscriptions'] = array();
+    echo json_encode($cfg);
 }
 
 elseif ( $ajax == 'save_subscriptions' ) {
     $fullcfgfile = LBSCONFIGDIR.'/subscriptions.json';
     $input = json_decode(file_get_contents('php://input'), true);
-    if (!$input || !isset($input['Subscriptions'])) {
+    if (!is_array($input) || !isset($input['Subscriptions']) || !is_array($input['Subscriptions'])) {
         http_response_code(400);
         header('Content-Type: application/json');
         echo json_encode(array('error' => 'Missing Subscriptions data'));
         exit;
     }
-    $written = file_put_contents($fullcfgfile, json_encode($input, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), LOCK_EX);
-    if ($written === false) {
+    // Write a new file and swap it in: the old list stays if the disk is full, and
+    // the gateway never reads a half written file.
+    if (file_exists($fullcfgfile)) $fullcfgfile = realpath($fullcfgfile);
+    $content = json_encode($input, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $newfile = $fullcfgfile . '.' . getmypid() . '.new';
+    $written = $content === false ? false : @file_put_contents($newfile, $content);
+    if ($written !== false && file_exists($fullcfgfile)) @chmod($newfile, fileperms($fullcfgfile) & 0777);
+    if ($written === false || $written !== strlen($content) || !@rename($newfile, $fullcfgfile)) {
+        error_log("mqtt-ajax: Could not write $fullcfgfile");
+        @unlink($newfile);
         http_response_code(500);
         exit;
     }
