@@ -108,11 +108,13 @@ elsif( $action eq "stopmosquitto" ) {
 
 elsif( $action eq "mqtt_create_cert" ) {
 	my $result = qx($lbssbindir/mqtt-cert-handler.sh create 2>/dev/null);
+	mosquitto_certs_changed();
 	print $result;
 }
 
 elsif( $action eq "mqtt_revoke_cert" ) {
 	my $result = qx($lbssbindir/mqtt-cert-handler.sh revoke 2>/dev/null);
+	mosquitto_certs_changed();
 	print $result;
 }
 
@@ -309,15 +311,24 @@ sub mosquitto_set
 		`mkdir -p $mosq_configdir`;
 		`chmod 755 $mosq_configdir`;
 		`ln -f -s $mosq_cfgfile /etc/mosquitto/conf.d/mosq_mqttgateway.conf`;
-		mosquitto_setcred();
+		my $changed = mosquitto_setcred();
 		mosquitto_enable();
 		ensure_mosquitto_dropin();
-		mosquitto_readconfig();
+		mosquitto_readconfig($changed);
 	}
 	else {
 		mosquitto_disable();
 	}
 
+}
+
+# The TLS listener is only in the config while the certificates exist. Without
+# this it would be missing after the first certificate was created, and
+# Mosquitto would not start anymore after the certificate was deleted.
+sub mosquitto_certs_changed
+{
+	read_configs();
+	mosquitto_set() if is_enabled($generalcfg->{Mqtt}->{Uselocalbroker}) and is_enabled($generalcfg->{Mqtt}->{Tlsenabled});
 }
 
 ##################################################################
@@ -430,19 +441,46 @@ sub mosquitto_disable
 sub mosquitto_restart
 {
 	LOGDEB "mosquitto_restart";
+	# systemd refuses the 6th start within 10 seconds, and Mosquitto would stay
+	# off: several changes in a row must not run into this limit
+	`systemctl reset-failed mosquitto`;
 	`systemctl restart mosquitto`;
 }
 
 
+# Ports of the listeners. Mosquitto does not start at all if one listener has no
+# valid port or if two use the same one, so an invalid port is replaced by the
+# default, and a listener whose port is already used is left out.
+sub mosquitto_ports
+{
+	my ($mqtt, $tlsenabled) = @_;
+	my ( %ports, %used );
+	foreach ( ['Brokerport', 1883], ['Tlsport', 8883], ['Websocketport', 9001] ) {
+		my ($name, $default) = @$_;
+		next if $name eq 'Tlsport' and !$tlsenabled;
+		my $port = $mqtt->{$name} // '';
+		if ( $port !~ /^[0-9]{1,5}$/ or $port < 1 or $port > 65535 ) {
+			LOGWARN "$name '$port' is not a valid port - using $default.";
+			$port = $default;
+		}
+		$port = int($port);
+		if ( $used{$port} ) {
+			LOGERR "$name $port is already used as $used{$port} - this listener is skipped. Please change the port in the MQTT settings.";
+			next;
+		}
+		$used{$port} = $name;
+		$ports{$name} = $port;
+	}
+	return %ports;
+}
 
+# Writes config and password file. Returns 1 if the config has changed.
 sub mosquitto_setcred
 {
 	LOGDEB "mosquitto_setcred";
 
 	my $brokeruser = $generalcfg->{Mqtt}->{Brokeruser};
 	my $brokerpass = $generalcfg->{Mqtt}->{Brokerpass};
-	my $brokerport = $generalcfg->{Mqtt}->{Brokerport};
-	my $websocketport = $generalcfg->{Mqtt}->{Websocketport};
 	
 	# Create and write config file
 	my $mosq_config;
@@ -451,7 +489,7 @@ sub mosquitto_setcred
 	$mosq_config .= "# Do not change this file, as your changes will be lost on saving in the MQTT Gateway webinterface.\n\n";
 
 	my $tlsenabled = is_enabled($generalcfg->{Mqtt}->{Tlsenabled});
-	my $tlsport    = $generalcfg->{Mqtt}->{Tlsport} || 8883;
+	my %ports      = mosquitto_ports($generalcfg->{Mqtt}, $tlsenabled);
 	my $mqtt_tls_dir = "/etc/mosquitto/tls";
 
 	# Global auth settings — must appear before any listener directive in Mosquitto 2.x
@@ -475,7 +513,7 @@ sub mosquitto_setcred
 	$mosq_config .= "connection_messages true\n\n";
 
 	# Plain listener
-	$mosq_config .= "listener $brokerport\n\n";
+	$mosq_config .= "listener $ports{Brokerport}\n\n";
 	$mosq_config .= "# To reduce SD writes, save Mosquitto DB only once a day\n";
 	$mosq_config .= "autosave_interval 86400\n\n";
 	$mosq_config .= "log_timestamp_format %Y-%m-%dT%H:%M:%S\n\n";
@@ -483,16 +521,16 @@ sub mosquitto_setcred
 	# TLS listener - only if the certificates exist. Mosquitto refuses to start
 	# with a missing cafile/certfile/keyfile, which would also take down the
 	# plain listener and with it the MQTT Gateway and all plugins.
-	if ($tlsenabled) {
+	if ($ports{Tlsport}) {
 		my @missing = grep { ! -s "$mqtt_tls_dir/$_" } qw(ca.crt server.crt server.key);
 		if (@missing) {
-			LOGERR "MQTT TLS is enabled, but " . join(", ", @missing) . " is missing in $mqtt_tls_dir - TLS listener on port $tlsport is skipped. Create the certificate in the MQTT settings.";
-			$tlsenabled = 0;
+			LOGERR "MQTT TLS is enabled, but " . join(", ", @missing) . " is missing in $mqtt_tls_dir - TLS listener on port $ports{Tlsport} is skipped. Create the certificate in the MQTT settings.";
+			delete $ports{Tlsport};
 		}
 	}
-	if ($tlsenabled) {
+	if ($ports{Tlsport}) {
 		$mosq_config .= "# TLS listener\n";
-		$mosq_config .= "listener $tlsport\n";
+		$mosq_config .= "listener $ports{Tlsport}\n";
 		$mosq_config .= "cafile $mqtt_tls_dir/ca.crt\n";
 		$mosq_config .= "certfile $mqtt_tls_dir/server.crt\n";
 		$mosq_config .= "keyfile $mqtt_tls_dir/server.key\n";
@@ -500,10 +538,13 @@ sub mosquitto_setcred
 	}
 
 	# Websocket listener
-	$mosq_config .= "# Websockets listener\n";
-	$mosq_config .= "listener $websocketport\n";
-	$mosq_config .= "protocol websockets\n";
+	if ($ports{Websocketport}) {
+		$mosq_config .= "# Websockets listener\n";
+		$mosq_config .= "listener $ports{Websocketport}\n";
+		$mosq_config .= "protocol websockets\n";
+	}
 	
+	my $old_config = LoxBerry::System::read_file($mosq_cfgfile) // '';
 	LoxBerry::System::write_file($mosq_cfgfile, $mosq_config);
 	`chown loxberry:loxberry $mosq_cfgfile`;
 	`chmod 644 $mosq_cfgfile`;
@@ -517,14 +558,17 @@ sub mosquitto_setcred
 	}
 	`chown loxberry:loxberry $mosq_passwdfile`;
 	
+	return $old_config ne $mosq_config ? 1 : 0;
 }
 
 sub mosquitto_readconfig
 {
+	my ($changed) = @_;
 	LOGDEB "mosquitto_readconfig";
 	my ($exitcode, undef) = LoxBerry::System::execute('pgrep mosquitto');
-	if( $exitcode != 0 ) {
-		LoxBerry::System::execute('systemctl restart mosquitto');
+	# On HUP, Mosquitto reads users and certificates again, but not the listeners
+	if( $exitcode != 0 or $changed ) {
+		mosquitto_restart();
 	} 
 	else {
 		LoxBerry::System::execute('pkill -HUP mosquitto');

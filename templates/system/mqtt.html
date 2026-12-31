@@ -250,7 +250,10 @@
 	<div v-show="data_saved" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-success);font-size:var(--lb-font-sm)">
 		<TMPL_VAR MQTT.MSG_SAVED_OK>
 	</div>
-	<div v-show="data_save_error" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-danger);font-size:var(--lb-font-sm)">
+	<div v-show="port_error" id="port_error" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-danger);font-size:var(--lb-font-sm)">
+		<TMPL_VAR MQTT.MSG_PORT_ERROR>
+	</div>
+	<div v-show="data_save_error" id="data_save_error" style="text-align:center;margin-top:var(--lb-space-md);color:var(--lb-danger);font-size:var(--lb-font-sm)">
 		<TMPL_VAR MQTT.MSG_SAVE_ERROR>
 	</div>
 
@@ -308,7 +311,8 @@
 			show_brokerhost: "",
 			data_changed: false,
 			data_saved: false,
-			data_save_error: false
+			data_save_error: false,
+			port_error: false
 
 		};
 	  },
@@ -327,8 +331,27 @@
 				}
 			},
 
+			validPort(port) {
+				return /^[0-9]+$/.test(port) && port >= 1 && port <= 65535;
+			},
+
+			// Resolves with true if the settings are stored and active, otherwise false
 			saveApply() {
 				console.log("Called Save and Apply");
+
+				this.data_save_error = false;
+				this.port_error = false;
+				if (this.Mqtt.Uselocalbroker === 'true') {
+					// This field is locked for the local broker
+					if (!this.validPort(this.Mqtt.Brokerport)) this.Mqtt.Brokerport = 1883;
+					// Mosquitto does not start with a missing port or if one is used twice
+					var ports = [ this.Mqtt.Brokerport, this.Mqtt.Websocketport ];
+					if (this.Mqtt.Tlsenabled === 'true') ports.push(this.Mqtt.Tlsport);
+					if (!ports.every(this.validPort) || new Set(ports.map(Number)).size !== ports.length) {
+						this.port_error = true;
+						return Promise.resolve(false);
+					}
+				}
 
 				const requestOptions = {
 					method: "POST",
@@ -340,27 +363,29 @@
 				var p = fetch(mqtt_generic+'?file=$lbsconfigdir/general.json&section=Mqtt&write', requestOptions)
 				.then( function(response) {
 					console.log(response);
-					if( response.ok != true ) {
-						self.data_save_error = true;
+					if (!response.ok) throw new Error('general.json: HTTP ' + response.status);
+					// Wait for it: a restart must not run while the config is written
+					return fetch('/admin/system/ajax/ajax-mqtt.php?ajax=mosquitto_set');
+				})
+				.then( function(response) {
+					if (!response.ok) throw new Error('mosquitto_set: HTTP ' + response.status);
+					self.data_saved = true;
+					setTimeout(function() { self.data_saved = false; }, 4000);
+					self.data_changed = false;
+					// Auto-create TLS cert if TLS enabled and no cert exists yet
+					if (self.Mqtt.Uselocalbroker === 'true' && self.Mqtt.Tlsenabled === 'true') {
+						return Promise.resolve($.post(mqtt_ajax, { ajax: 'mqtt_tls_cert_status' }))
+						.then(function(statusData) {
+							return statusData.exists ? self.tlsUpdateCertStatus() : self.tlsCreateCert();
+						})
+						.catch(function() {});	// the certificate status shows the error
 					}
-					else {
-						fetch('/admin/system/ajax/ajax-mqtt.php?ajax=mosquitto_set');
-						self.data_save_error = false;
-						self.data_saved = true;
-						setTimeout(function() { self.data_saved = false; }, 4000);
-						self.data_changed = false;
-						// Auto-create TLS cert if TLS enabled and no cert exists yet
-						if (self.Mqtt.Uselocalbroker === 'true' && self.Mqtt.Tlsenabled === 'true') {
-							$.post(mqtt_ajax, { ajax: 'mqtt_tls_cert_status' })
-							.done(function(statusData) {
-								if (!statusData.exists) {
-									self.tlsCreateCert();
-								} else {
-									self.tlsUpdateCertStatus();
-								}
-							});
-						}
-					}
+				})
+				.then( function() { return true; } )
+				.catch( function(error) {
+					console.log(error);
+					self.data_save_error = true;
+					return false;
 				});
 				// Update legacy mqtt.json
 				const legacyMqttjsonOptions = {
@@ -370,7 +395,7 @@
 						"brokeraddress" : this.$data.Mqtt.Brokerhost+':'+this.$data.Mqtt.Brokerport
 					} )
 				};
-				fetch(mqtt_generic+'?file=LBPCONFIG/mqttgateway/mqtt.json&section=Main&write', legacyMqttjsonOptions );
+				fetch(mqtt_generic+'?file=LBPCONFIG/mqttgateway/mqtt.json&section=Main&write', legacyMqttjsonOptions ).catch(function() {});
 				// Update legacy mqtt cred.json
 				const legacyMqttcredjsonOptions = {
 					method: "POST",
@@ -380,7 +405,7 @@
 						"brokerpass" : this.$data.Mqtt.Brokerpass
 					} )
 				};
-				fetch(mqtt_generic+'?file=LBPCONFIG/mqttgateway/cred.json&section=Credentials&write', legacyMqttcredjsonOptions );
+				fetch(mqtt_generic+'?file=LBPCONFIG/mqttgateway/cred.json&section=Credentials&write', legacyMqttcredjsonOptions ).catch(function() {});
 
 				return p;
 
@@ -432,7 +457,7 @@
 				var el = document.getElementById('tls_cert_status');
 				if (el) { el.style.color='blue'; el.textContent='<TMPL_VAR MQTT.TLS_CERT_CREATING>'; }
 				$('#btn_tls_create').addClass('lb-disabled').attr('disabled', true);
-				$.post(mqtt_ajax, { ajax: 'mqtt_tls_cert_create' })
+				return $.post(mqtt_ajax, { ajax: 'mqtt_tls_cert_create' })
 				.done(function(data) {
 					if (data.success) {
 						self.tlsUpdateCertStatus();
@@ -580,12 +605,19 @@
 			_mosq_restarting = true;
 			$('#mosq_status_text').text(_lang_mosq.statusRestarting).css({'background':'#dfdfdf','color':'black','border-color':'#7e7e7e'});
 
-			// Alte Mosquitto-PID merken, dann Einstellungen speichern und Restart auslösen
-			$.post(mqtt_ajax, { ajax: 'getpids' })
-			.always(function(resp, status) {
-				var oldPid = (status === 'success' && resp && resp.pids) ? resp.pids.mosquitto : null;
+			// Einstellungen speichern, dann alte Mosquitto-PID merken (Speichern kann
+			// Mosquitto schon neu starten) und Restart auslösen
+			vueApp.saveApply().then(function(saved) {
+				if (!saved) {
+					_mosq_restarting = false;
+					$('#btn_restart_mosquitto, #btn_stop_mosquitto').removeClass('lb-disabled').removeAttr('disabled');
+					update_mosq_status();
+					return;
+				}
+				$.post(mqtt_ajax, { ajax: 'getpids' })
+				.always(function(resp, status) {
+					var oldPid = (status === 'success' && resp && resp.pids) ? resp.pids.mosquitto : null;
 
-				vueApp.saveApply().then(function() {
 					// restart_mosquitto kehrt sofort zurück (läuft im Hintergrund)
 					$.post(mqtt_ajax, { ajax: 'restart_mosquitto' })
 					.always(function() {
