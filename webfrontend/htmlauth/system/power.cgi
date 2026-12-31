@@ -103,6 +103,7 @@ $maintemplate->param( "LBHOSTNAME", lbhostname());
 $maintemplate->param( "LANG", $lang);
 $maintemplate->param ( "SELFURL", $ENV{REQUEST_URI});
 $maintemplate->param ( "NEXTURL", "/admin/system/index.cgi?form=system");
+$maintemplate->param ( "FORMLOGIN", ( lc( $ENV{AUTH_TYPE} // '' ) eq 'form' ? 1 : 0 ) );
 
 
 ##########################################################################

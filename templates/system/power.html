@@ -28,6 +28,7 @@
 		<div style="display:flex;flex-direction:column;gap:8px;width:220px">
 			<a class="lb-btn lb-btn-sm lb-btn-icon" id="btnreboot" href="#" style="width:100%;justify-content:center"><i class="pi pi-refresh"></i> <TMPL_VAR POWER.BUTTON_REBOOT></a>
 			<a class="lb-btn lb-btn-sm lb-btn-icon" id="btnpoweroff" href="#" style="width:100%;justify-content:center"><i class="pi pi-power-off"></i> <TMPL_VAR POWER.BUTTON_POWEROFF></a>
+			<TMPL_IF FORMLOGIN><a class="lb-btn lb-btn-sm lb-btn-icon" id="btnlogout" href="/admin/logout" style="width:100%;justify-content:center"><i class="pi pi-sign-out"></i> <TMPL_VAR HEADER.LOGOUT></a></TMPL_IF>
 			<a class="lb-btn lb-btn-sm lb-btn-icon" id="btncancel" href="<TMPL_VAR NEXTURL>" style="width:100%;justify-content:center"><i class="pi pi-times"></i> <TMPL_VAR COMMON.BUTTON_CANCEL></a>
 		</div>
 	</TMPL_IF>
