@@ -712,7 +712,8 @@ $(function() {
 
     var _lang_migrate = {
         btnKeep:  '<TMPL_VAR MQTT.MIGRATE_BTN_KEEP>',
-        scanDone: '<TMPL_VAR MQTT.MIGRATE_SCAN_DONE>'
+        scanDone: '<TMPL_VAR MQTT.MIGRATE_SCAN_DONE>',
+        loadError: '<TMPL_VAR MQTT.MIGRATE_LOAD_ERROR>'
     };
 
     // Version change popup
@@ -726,8 +727,15 @@ $(function() {
         if (newVersion === 2 && originalVersion === 1) {
             // Vorhandene V2-Abos ermitteln - sie werden nicht mehr ungefragt überschrieben
             $.post('ajax/ajax-mqtt.php', { ajax: 'get_subscriptions' })
-            .always(function(data) {
-                _existingSubs = (data && data.Subscriptions) || [];
+            .always(function(data, status) {
+                if (status !== 'success' || !data || !Array.isArray(data.Subscriptions)) {
+                    // Unknown is not empty: a scan would replace the existing subscriptions
+                    $("#gw_v1").prop("checked", true);
+                    syncBtnGroup("gatewayversion");
+                    $("#savemessages, #savemessages_btn").attr("style", "color:red").text(_lang_migrate.loadError);
+                    return;
+                }
+                _existingSubs = data.Subscriptions;
                 if (_existingSubs.length) {
                     $("#mqttgw-migrate-btn-keep").text(_lang_migrate.btnKeep.replace('%n', _existingSubs.length)).show();
                 } else {
@@ -1116,6 +1124,7 @@ $(function() {
         pause:       '<TMPL_VAR MQTT.DISCOVERY_PAUSE>',
         resume:      '<TMPL_VAR MQTT.DISCOVERY_RESUME>',
         savePending: '<TMPL_VAR MQTT.SAVE_PENDING>',
+        loadError:   '<TMPL_VAR MQTT.SUBSCRIPTIONS_LOAD_ERROR>',
         saveOk:      '<TMPL_VAR MQTT.SAVE_OK>',
         saveError:   '<TMPL_VAR MQTT.SAVE_ERROR>'
     };
@@ -1182,6 +1191,7 @@ $(function() {
     // Topic and path are read with .attr('data-…'), never .data() (#1610,
     // see mqttgwNormalizeSubs at the top of this template).
     var subscriptions = [];
+    var subsLoaded = false;     // nothing can be changed or stored before the stored list is known
     var isDirty = false;
     var saveTimer = null;
     var firstRender = true;     // stays true until the first discovery answer (see renderTopics)
@@ -1341,6 +1351,7 @@ $(function() {
     }
 
     function markDirty() {
+        if (!subsLoaded) return;
         isDirty = true;
         showSaveStatus('pending');
         clearTimeout(saveTimer);
@@ -1376,15 +1387,30 @@ $(function() {
 
     // ── Load then start discovery ─────────────────────────────────────────
 
-    $.post('ajax/ajax-mqtt.php', { ajax: 'get_subscriptions' })
-    .done(function(resp) {
-        var data = typeof resp === 'string' ? JSON.parse(resp) : resp;
-        subscriptions = mqttgwNormalizeSubs(data.Subscriptions);
-    })
-    .always(function() {
-        startDiscovery();
-        fetchStatusData();
-    });
+    // Every save replaces the whole list. If the stored one cannot be loaded, the
+    // page must not go on with an empty list: the next click would delete all
+    // subscriptions. So show the error and try again.
+    function loadSubscriptions() {
+        $.post('ajax/ajax-mqtt.php', { ajax: 'get_subscriptions' })
+        .always(function(resp, status) {
+            try {
+                var data = typeof resp === 'string' ? JSON.parse(resp) : resp;
+                subsLoaded = status === 'success' && Array.isArray(data.Subscriptions);
+                if (subsLoaded) subscriptions = mqttgwNormalizeSubs(data.Subscriptions);
+            } catch (e) { subsLoaded = false; }
+            $("#btn_ms_scan, #btn_filter_select_all, #btn_filter_deselect_all").prop('disabled', !subsLoaded);
+            if (!subsLoaded) {
+                $("#topic_groups_container").html('<div id="subs_load_error" role="alert" style="text-align:center;padding:40px;color:var(--lb-danger,red)">'
+                    + escHtml(_subLang.loadError) + '</div>');
+                setTimeout(loadSubscriptions, 5000);
+                return;
+            }
+            startDiscovery();
+            fetchStatusData();
+        });
+    }
+    $("#btn_ms_scan, #btn_filter_select_all, #btn_filter_deselect_all").prop('disabled', true);
+    loadSubscriptions();
 
     // ── MS dropdowns ──────────────────────────────────────────────────────
 
@@ -1677,6 +1703,7 @@ $(function() {
     // ── renderTopics ──────────────────────────────────────────────────────
 
     function renderTopics(filterChanged) {
+        if (!subsLoaded) return;
         var groups       = {};
         var subscribedOnly = $("#filter_subscribed_only").prop("checked");
         filterActive = !!$("#topic_filter").val().trim();

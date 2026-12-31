@@ -80,3 +80,7 @@ jobs:
       - name: Python log tests
         if: ${{ !cancelled() }}
         run: python3 libs/pythonlib/testing/test_log.py
+
+      - name: MQTT AJAX tests (PHP)
+        if: ${{ !cancelled() }}
+        run: python3 webfrontend/htmlauth/system/testing/test_ajax_mqtt.py
