@@ -393,6 +393,8 @@ sub pagestart
 	$headerobj->param( SIDEBAR_PLUGINS_HTML        => $sidebar_html );
 	$headerobj->param( SIDEBAR_PLUGINS_TABBAR_HTML => $tabbar_html );
 	$headerobj->param( LBVERSION => $LoxBerry::System::lbversion );
+	# Signed in via the login page (not Basic auth, not a local request): show the logout button
+	$headerobj->param( FORMLOGIN => ( lc( $ENV{AUTH_TYPE} // '' ) eq 'form' ? 1 : 0 ) );
 
 	print $headerobj->output();
 	undef $headerobj;

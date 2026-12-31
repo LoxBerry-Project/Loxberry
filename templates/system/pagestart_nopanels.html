@@ -4,6 +4,9 @@
 	<div class="lb-main" style="margin-left:0">
 		<header class="lb-header">
 			<h1 class="lb-header-title"><TMPL_VAR TEMPLATETITLE></h1>
+			<TMPL_IF FORMLOGIN><div class="lb-header-actions">
+				<a id="btnlogout" href="/admin/logout" class="lb-header-btn pi pi-sign-out" title="<TMPL_VAR HEADER.LOGOUT>" aria-label="<TMPL_VAR HEADER.LOGOUT>"></a>
+			</div></TMPL_IF>
 		</header>
 		<TMPL_VAR TOPNAVBAR>
 		<TMPL_VAR NAVBARJS>
