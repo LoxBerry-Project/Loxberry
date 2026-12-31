@@ -986,6 +986,13 @@ body.theme-dark .mqttgw-topic-ms {
   min-width: 0;
 }
 
+/* Checkboxes for the Loxone template (UDP rows and groups, #1380) */
+.mqttgw-tpl-cb-input {
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
 .mqttgw-copy-btn {
   font-size: 10px;
   padding: 1px 5px;
