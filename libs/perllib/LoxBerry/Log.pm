@@ -1937,6 +1937,15 @@ sub get_notifications_html
 		if ( $not->{LINK} ) {
 			$link = $not->{LINK};
 			$linktarget = ( LoxBerry::System::begins_with($link, "http://") or LoxBerry::System::begins_with($link, "https://") ) ? "_blank" : "_self";
+			# A link to this LoxBerry itself is stored with its host name, because it is also
+			# sent by mail. The browser may reach the LoxBerry under another name or through
+			# a proxy with https, so the web interface only uses the path of such a link.
+			my $ownhost = quotemeta( eval { LoxBerry::System::lbhostname() } // '' );
+			my $ownport = LoxBerry::System::lbwebserverport() || 80;
+			$ownport = 80 if $ownport !~ /^\d+$/;
+			if ( $ownhost ne '' and $link =~ m{^http://$ownhost(?::(\d+))?(/(?![/\\])[^\s]*)?$}i and ( $1 // 80 ) == $ownport ) {
+				$link = $2 // '/';
+			}
 			$notification{LINK} = $link;
 			$notification{LINKTARGET} = $linktarget;
 		}
