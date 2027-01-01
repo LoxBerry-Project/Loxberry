@@ -597,6 +597,11 @@ body.theme-dark .mqttgw-topic-ms {
   .mqttgw-status-uptime {
     margin-left: 0;
     flex-basis: 100%;
+    white-space: normal;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
   }
 
   .mqttgw-filter {
