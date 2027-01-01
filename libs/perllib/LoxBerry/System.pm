@@ -1753,16 +1753,61 @@ sub read_file
 	return $string;
 }
 
+# Returns an empty string, or the error message if the file could not be written.
+# If the disk is full, the file keeps its old content.
 sub write_file
 {
 	my ($filename, $content) = @_;
+	require Fcntl;
+	$content = '' if ( !defined $content );
+	# The same bytes that print would write
+	utf8::downgrade( $content, 1 ) or utf8::encode( $content );
 	eval {
-		open(my $fh, '>', $filename) or die "Cannot open $filename: $!";
+		# Do not truncate here: we do not have the lock yet, and the new content may not fit
+		my $fh;
+		sysopen( $fh, $filename, Fcntl::O_WRONLY() )
+			or ( $!{ENOENT} and sysopen( $fh, $filename, Fcntl::O_WRONLY() | Fcntl::O_CREAT() ) )
+			or die "Cannot open $filename: $!";
 		flock( $fh, 2 ); # Exclusive
-		print $fh $content;
-		close $fh;
+		if ( -f $fh ) {
+			my $oldsize = -s $fh || 0;
+			my $newsize = length( $content );
+			if ( $newsize > $oldsize ) {
+				# Only the part behind the old end needs new space, so write it first
+				if ( !_write_at( $fh, $content, $oldsize, $newsize ) ) {
+					my $error = $!;
+					truncate( $fh, $oldsize );
+					die "Cannot write $filename: $error";
+				}
+			}
+			_write_at( $fh, $content, 0, $newsize < $oldsize ? $newsize : $oldsize )
+				or die "Cannot write $filename: $!";
+			if ( $newsize < $oldsize ) {
+				truncate( $fh, $newsize ) or die "Cannot truncate $filename: $!";
+			}
+		} else {
+			# Pipe or device
+			print $fh $content or die "Cannot write $filename: $!";
+		}
+		close $fh or die "Cannot write $filename: $!";
 	};
 	return $@;
+}
+
+# Internal: write the bytes $from to $to of $content to the same position of the file
+sub _write_at
+{
+	my ($fh, $content, $from, $to) = @_;
+	defined sysseek( $fh, $from, 0 ) or return 0;
+	while ( $from < $to ) {
+		my $written = syswrite( $fh, $content, $to - $from, $from );
+		if ( !defined $written ) {
+			next if ( $!{EINTR} );
+			return 0;
+		}
+		$from += $written;
+	}
+	return 1;
 }
 
 # Exec a shell command, return exitcode and output

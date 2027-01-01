@@ -22,6 +22,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import time
 import urllib.parse
@@ -201,13 +202,45 @@ def read_file(filename: str) -> "str | None":
 
 
 def write_file(filename: str, content: str) -> str:
-    """Write content to filename. Returns '' on success or the error string."""
+    """Write content to filename. Returns '' on success or the error string.
+
+    If the disk is full, the file keeps its old content.
+    """
+    data = (content if content is not None else "").encode("utf-8")
     try:
-        with open(filename, "w", encoding="utf-8") as fh:
-            fh.write(content if content is not None else "")
+        # Do not truncate here: the new content may not fit
+        try:
+            fd = os.open(filename, os.O_WRONLY)
+        except FileNotFoundError:
+            fd = os.open(filename, os.O_WRONLY | os.O_CREAT, 0o666)
+        with open(fd, "wb", buffering=0) as fh:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                _write_all(fh, data)  # pipe or device
+                return ""
+            oldsize = info.st_size
+            if len(data) > oldsize:
+                # Only the part behind the old end needs new space, so write it first
+                try:
+                    fh.seek(oldsize)
+                    _write_all(fh, data[oldsize:])
+                except OSError:
+                    fh.truncate(oldsize)
+                    raise
+            fh.seek(0)
+            _write_all(fh, data[:oldsize])
+            if len(data) < oldsize:
+                fh.truncate(len(data))
         return ""
     except OSError as exc:
         return str(exc)
+
+
+def _write_all(fh, data: bytes) -> None:
+    """Write all bytes to the unbuffered file, a single write may be partial."""
+    view = memoryview(data)
+    while view:
+        view = view[fh.write(view):]
 
 
 # ---------------------------------------------------------------------------
