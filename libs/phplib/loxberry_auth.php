@@ -144,6 +144,10 @@ class LBAuth
 	private static function _store_encode($data)
 	{
 		$copy = $data;
+		// Without a token PHP would write "users": [], and Perl and Python stop at a list
+		foreach ($copy as $serial => $entry) {
+			if (is_array($entry) && isset($entry['users']) && !$entry['users']) { unset($copy[$serial]['users']); }
+		}
 		self::_ksort_deep($copy);
 		return json_encode($copy, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 	}
@@ -232,15 +236,25 @@ class LBAuth
 			foreach ($msmeta as $k => $v) { $data[$serial][$k] = $v; }
 			if (!isset($data[$serial]['users'])) { $data[$serial]['users'] = array(); }
 			$data[$serial]['users'][$user] = $tokendata;
+			// A number belongs to one Miniserver. After an exchange the old serial
+			// would be found first, and its token be refused, in every new process.
+			foreach (array_keys($data) as $other) {
+				if ((string)$other !== (string)$serial && isset($msmeta['msnr'], $data[$other]['msnr'])
+				    && (string)$data[$other]['msnr'] === (string)$msmeta['msnr']) {
+					unset($data[$other]['msnr']);
+				}
+			}
 		});
 	}
 
-	public static function _store_del_token($serial, $user)
+	// With $token: only if it is still this one, another process may have stored a newer
+	public static function _store_del_token($serial, $user, $token = null)
 	{
 		if (!$serial || !$user) { return null; }
 		unset(self::$tokencache["$serial|$user"]);
-		return self::_store_update(function (&$data) use ($serial, $user) {
-			if (isset($data[$serial]['users'][$user])) {
+		return self::_store_update(function (&$data) use ($serial, $user, $token) {
+			if (isset($data[$serial]['users'][$user])
+			    && ($token === null || $data[$serial]['users'][$user]['token'] === $token)) {
 				unset($data[$serial]['users'][$user]);
 			}
 		});
@@ -250,10 +264,224 @@ class LBAuth
 	# Result objects
 	####################################################
 
-	public static function _err($code, $message)
+	// $more: code = HTTP status, slow = only this request was not answered
+	public static function _err($code, $message, $more = array())
 	{
 		self::dbg("$code - $message");
-		return array('ok' => 0, 'error' => $code, 'message' => $message);
+		return array('ok' => 0, 'error' => $code, 'message' => $message) + $more;
+	}
+
+	####################################################
+	# Pause after a failure, shared by all processes and by Perl, PHP and Python
+	#
+	# Without it every call of every program would ask again: a wrong password
+	# then gets the LoxBerry locked out by the Miniserver, a missing right issues
+	# one unused token per call.
+	#
+	# The file is in the RAM disk (0600). An entry belongs to Miniserver, user and
+	# the version of general.json (time and size) the process has read: after
+	# saving new credentials there is no entry for them, and a daemon still running
+	# with the old ones keeps its own. Nothing in it is derived from the password.
+	# Scopes: "" = login and token, "renew" = renewal, "401:..." / "403:..." = this
+	# kind of command is refused with the token.
+	# If the file cannot be used, the pause only applies to this process.
+	####################################################
+
+	public static $PAUSE_STEPS = array(60, 120, 240, 480, 900);
+	// Basic Auth does the job meanwhile, so there is no hurry to try the token again
+	public static $PAUSE_STEPS_BASIC = array(60, 120, 240, 480, 900, 1800, 3600);
+	const PAUSE_LONGEST = 3600;
+	// One process tries again after a pause, the others wait this long for the result
+	const PAUSE_CLAIM = 20;
+	const PAUSE_MAX_ENTRIES = 200;
+
+	public static $pause_file = null;   // test hook
+	private static $pause_local = array();
+
+	private static function _uid()
+	{
+		return function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+	}
+
+	// Users sharing the file: root and loxberry. Any other user has its own.
+	private static function _pause_owners()
+	{
+		$lb = function_exists('posix_getpwnam') ? posix_getpwnam('loxberry') : false;
+		return $lb ? array(0, $lb['uid']) : array(0);
+	}
+
+	public static function _pause_file()
+	{
+		if (self::$pause_file) { return self::$pause_file; }
+		if (self::$store_file) { return self::$store_file . '.pause'; }
+		$name = 'loxberry_token_pause';
+		if (!in_array(self::_uid(), self::_pause_owners(), true)) { $name .= '_' . self::_uid(); }
+		foreach (array('/run/shm', '/dev/shm') as $folder) {
+			if (is_dir($folder)) { return "$folder/$name.json"; }
+		}
+		return null;
+	}
+
+	// The locked file, or null. The folder is writable for everybody, so links and
+	// files of strangers are not used.
+	private static function _pause_open($create)
+	{
+		$file = self::_pause_file();
+		if (!$file || is_link($file)) { return null; }
+		// Not "c+" for an existing file: the kernel (fs.protected_regular) refuses
+		// that to root in this folder if the file belongs to loxberry.
+		$fh = @fopen($file, 'r+');
+		if (!$fh && $create) {
+			$umask = umask(0077);
+			$fh = @fopen($file, 'x+');
+			umask($umask);
+			if (!$fh) { $fh = @fopen($file, 'r+'); }
+		}
+		if (!$fh) { self::dbg("cannot open $file"); return null; }
+		$owners = self::_pause_owners();
+		$stat = fstat($fh);
+		if (!in_array($stat['uid'], $owners, true) && $stat['uid'] !== self::_uid()) {
+			self::dbg("$file belongs to somebody else");
+			fclose($fh);
+			return null;
+		}
+		if ($stat['uid'] === 0 && self::_uid() === 0 && count($owners) > 1) { @chown($file, $owners[1]); }
+		if (!flock($fh, LOCK_EX)) { fclose($fh); return null; }
+		return $fh;
+	}
+
+	// null: no pause, because the caller brought a password of his own
+	public static function _pause_key($res, $opts)
+	{
+		if (isset($opts['password']) || !$res['user']) { return null; }
+		return $res['msnr'] . '|' . $res['user'] . '|' . LBSystem::$generaljson_id . '|';
+	}
+
+	private static function _pause_decode($content)
+	{
+		return array_filter(self::_store_decode($content), function ($e) {
+			return is_array($e) && isset($e['until'], $e['count']) && is_int($e['until']) && is_int($e['count']);
+		});
+	}
+
+	// The entries of a key, array(scope => entry) with active and left (seconds)
+	public static function _pause_all($key)
+	{
+		if ($key === null) { return array(); }
+		$data = self::$pause_local;
+		$file = self::_pause_file();
+		clearstatcache();
+		if ($file && file_exists($file)) {
+			$fh = self::_pause_open(false);
+			if ($fh) {
+				$data = array_merge($data, self::_pause_decode(stream_get_contents($fh)));
+				fclose($fh);
+			}
+		}
+		$out = array();
+		foreach ($data as $name => $entry) {
+			if (strncmp($name, $key, strlen($key)) !== 0) { continue; }
+			$left = $entry['until'] - time();
+			// Longer than any pause: the clock was set back
+			$entry['left'] = $left;
+			$entry['active'] = $left > 0 && $left <= self::PAUSE_LONGEST;
+			$out[(string)substr($name, strlen($key))] = $entry;
+		}
+		return $out;
+	}
+
+	// Read-modify-write under one lock. $cb takes the entries BY REFERENCE.
+	// Returns the result of $cb.
+	private static function _pause_update($cb)
+	{
+		$fh = self::_pause_open(true);
+		if (!$fh) { return $cb(self::$pause_local); }
+
+		$data   = self::_pause_decode(stream_get_contents($fh));
+		$before = json_encode($data);
+		$result = $cb($data);
+		$data = array_filter($data, function ($e) { return $e['until'] > time() - 86400; });
+		if (count($data) > self::PAUSE_MAX_ENTRIES) {
+			uasort($data, function ($a, $b) { return $b['until'] - $a['until']; });
+			$data = array_slice($data, 0, self::PAUSE_MAX_ENTRIES, true);
+		}
+		$after = json_encode($data);
+		$ok = $after !== false;
+		if ($ok && $after !== $before) {
+			rewind($fh);
+			$ok = @fwrite($fh, $after) === strlen($after);
+			if ($ok) { ftruncate($fh, strlen($after)); }
+			fflush($fh);
+		}
+		fclose($fh);   // releases the lock
+		return $ok ? $result : $cb(self::$pause_local);
+	}
+
+	// Remember a failure. Another process that failed at the same time counts once.
+	public static function _pause_set($key, $scope, $reason)
+	{
+		if ($key === null) { return; }
+		self::_pause_update(function (&$data) use ($key, $scope, $reason) {
+			$entry = isset($data[$key . $scope]) ? $data[$key . $scope] : array('count' => 0, 'until' => 0);
+			if ($entry['until'] > time() && empty($entry['claim'])) { return; }
+			$steps = $reason === 'badcredentials' ? self::$PAUSE_STEPS : self::$PAUSE_STEPS_BASIC;
+			$count = $entry['count'] + 1;
+			$data[$key . $scope] = array('reason' => $reason, 'count' => $count,
+				'until' => time() + $steps[min($count, count($steps)) - 1]);
+		});
+	}
+
+	// The pause is over: only the first caller gets true and may try again
+	private static function _pause_claim($key, $scope)
+	{
+		return self::_pause_update(function (&$data) use ($key, $scope) {
+			if (!isset($data[$key . $scope])) { return true; }
+			$until = $data[$key . $scope]['until'];
+			if ($until > time() && $until <= time() + self::PAUSE_LONGEST) { return false; }
+			$data[$key . $scope]['until'] = time() + self::PAUSE_CLAIM;
+			$data[$key . $scope]['claim'] = 1;
+			return true;
+		});
+	}
+
+	public static function _pause_clear($key, $scope)
+	{
+		if ($key === null) { return; }
+		unset(self::$pause_local[$key . $scope]);
+		$pauses = self::_pause_all($key);
+		if (isset($pauses[$scope])) {
+			self::_pause_update(function (&$data) use ($key, $scope) { unset($data[$key . $scope]); });
+		}
+	}
+
+	// True as long as nothing may be tried
+	private static function _pause_blocks($key, $pauses, $scope)
+	{
+		return isset($pauses[$scope]) && ($pauses[$scope]['active'] || !self::_pause_claim($key, $scope));
+	}
+
+	private static function _pause_text($entry)
+	{
+		return 'next attempt at ' . date('H:i:s', time() + max($entry['left'], self::PAUSE_CLAIM));
+	}
+
+	// No answer, overloaded, or locked out (403, 429): trying again helps, and
+	// Basic Auth would fail in the same way.
+	private static function _is_temporary($err)
+	{
+		if ($err['error'] === 'unreachable') { return empty($err['slow']); }
+		$code = isset($err['code']) ? $err['code'] : 0;
+		return $err['error'] === 'httperror' && ($code == 403 || $code == 429 || $code >= 500);
+	}
+
+	// A refused login (401) counts for all commands of the kind (dev/sps), because a
+	// lockout is near. A missing right (403) only for the one input or path.
+	public static function _command_scopes($command)
+	{
+		$path = explode('?', strtolower($command))[0];
+		$parts = explode('/', preg_replace('#^/?j?#', '', $path));
+		return array('401:' . implode('/', array_slice($parts, 0, 2)),
+		             '403:' . implode('/', array_slice($parts, 0, 4)));
 	}
 
 	####################################################
@@ -453,7 +681,7 @@ class LBAuth
 		list($code, $body) = self::_call($res['baseurl'] . '/jdev/cfg/api', $opts);
 		if ($code === null) { return self::_err('unreachable', $res['baseurl'] . ' did not answer'); }
 		$code = self::_effective_code($code, $body);
-		if ($code != 200)   { return self::_err('httperror', "jdev/cfg/api returned $code"); }
+		if ($code != 200)   { return self::_err('httperror', "jdev/cfg/api returned $code", array('code' => $code)); }
 
 		$api = self::_parse_api_value(self::_ll_value($body));
 		if (!$api) { return self::_err('parseerror', 'jdev/cfg/api could not be parsed'); }
@@ -470,7 +698,7 @@ class LBAuth
 		if ($code === null) { return self::_err('unreachable', $res['baseurl'] . ' did not answer'); }
 		$code = self::_effective_code($code, $body);
 		if ($code == 401)   { return self::_err('badcredentials', "getkey2 returned $code for user $user"); }
-		if ($code != 200)   { return self::_err('httperror', "getkey2 returned $code"); }
+		if ($code != 200)   { return self::_err('httperror', "getkey2 returned $code", array('code' => $code)); }
 
 		$v = self::_ll_value($body);
 		if (!is_array($v)) { return self::_err('parseerror', 'getkey2 could not be parsed'); }
@@ -520,7 +748,36 @@ class LBAuth
 	# get_token
 	####################################################
 
+	// A valid token, from the store or from the Miniserver. Always asks if there is
+	// none (force: anyway), but the result starts or ends the pause of request().
+	// cached: do not ask the Miniserver.
 	public static function get_token($ms, $opts = array())
+	{
+		$tok = self::_get_token($ms, $opts);
+		if (!empty($tok['acquired']) || (!$tok['ok'] && !in_array($tok['error'], array('msnotfound', 'notoken'), true)
+		                                 && !self::_is_temporary($tok))) {
+			$res = self::_resolve_ms($ms, $opts);
+			$key = $res['ok'] ? self::_pause_key($res, $opts) : null;
+			if (!$tok['ok']) {
+				self::_pause_set($key, '', $tok['error']);
+			} elseif (!$tok['stored']) {
+				// Every new process would fetch another one
+				self::_pause_set($key, '', 'notstored');
+			} else {
+				self::_pause_clear($key, '');
+			}
+		}
+		return $tok;
+	}
+
+	// gettoken takes longer than a value, callers may allow more time for it
+	private static function _token_timeout($opts)
+	{
+		if (!empty($opts['token_timeout'])) { $opts['timeout'] = $opts['token_timeout']; }
+		return $opts;
+	}
+
+	private static function _get_token($ms, $opts)
 	{
 		$res = self::_resolve_ms_probing($ms, $opts);
 		if (!$res['ok']) { return $res; }
@@ -548,6 +805,8 @@ class LBAuth
 				             'serial' => $serial, 'firmware' => $firmware, 'msnr' => $res['msnr']);
 			}
 		}
+
+		if (!empty($opts['cached'])) { return self::_err('notoken', "No token stored for user $user"); }
 
 		// Without a password nothing can be fetched - check that before
 		// bothering the Miniserver with a single request.
@@ -581,12 +840,14 @@ class LBAuth
 		$url = $res['baseurl'] . '/jdev/sys/gettoken/' . $authhash . '/' . rawurlencode($user)
 		     . '/' . $perm . '/' . self::_client_uuid($user) . '/' . rawurlencode($info);
 
-		list($code, $body) = self::_call($url, $opts);
-		if ($code === null) { return self::_err('unreachable', $res['baseurl'] . ' did not answer'); }
+		list($code, $body) = self::_call($url, self::_token_timeout($opts));
+		if ($code === null) {
+			return self::_err('unreachable', $res['baseurl'] . ' did not answer to gettoken', array('slow' => 1));
+		}
 		$code = self::_effective_code($code, $body);
 		// A wrong user or password shows up HERE, not at getkey2
 		if ($code == 401) { return self::_err('badcredentials', "gettoken returned 401 for user $user"); }
-		if ($code != 200) { return self::_err('httperror', "gettoken returned $code"); }
+		if ($code != 200) { return self::_err('httperror', "gettoken returned $code", array('code' => $code)); }
 
 		$v = self::_ll_value($body);
 		if (!is_array($v) || empty($v['token'])) { return self::_err('parseerror', 'gettoken could not be parsed'); }
@@ -601,13 +862,14 @@ class LBAuth
 			'token' => $v['token'], 'validUntil' => $v['validUntil'], 'rights' => $v['tokenRights'],
 			'perm' => $perm, 'acquired' => epoch2lox(), 'info' => $info,
 		);
-		self::_store_put_token($serial, $user, array(
+		$stored = self::_store_put_token($serial, $user, array(
 			'msnr' => $res['msnr'], 'name' => $res['name'], 'is_lbsystem' => $res['is_lbsystem'],
 			'lbsystem_user' => $res['lbsystem_user'], 'firmware' => $firmware, 'checked' => epoch2lox(),
 		), $tokendata);
 
 		return array_merge($tokendata, array('ok' => 1, 'user' => $user, 'serial' => $serial,
-		                                     'firmware' => $firmware, 'msnr' => $res['msnr']));
+		                                     'firmware' => $firmware, 'msnr' => $res['msnr'],
+		                                     'stored' => $stored !== null));
 	}
 
 	####################################################
@@ -662,11 +924,13 @@ class LBAuth
 		$url = $res['baseurl'] . '/jdev/sys/refreshjwt/' . $hash . '/' . rawurlencode($have['user'])
 		     . '?autht=' . rawurlencode($have['token']) . '&user=' . rawurlencode($have['user']);
 
-		list($code, $body) = self::_call($url, $opts);
-		if ($code === null) { return self::_err('unreachable', $res['baseurl'] . ' did not answer'); }
+		list($code, $body) = self::_call($url, self::_token_timeout($opts));
+		if ($code === null) {
+			return self::_err('unreachable', $res['baseurl'] . ' did not answer to refreshjwt', array('slow' => 1));
+		}
 		$code = self::_effective_code($code, $body);
 		if ($code == 401) { return self::_err('revoked', 'refreshjwt returned 401 - the token was not accepted'); }
-		if ($code != 200) { return self::_err('httperror', "refreshjwt returned $code"); }
+		if ($code != 200) { return self::_err('httperror', "refreshjwt returned $code", array('code' => $code)); }
 
 		$v = self::_ll_value($body);
 		if (!is_array($v) || empty($v['token'])) { return self::_err('parseerror', 'refreshjwt could not be parsed'); }
@@ -722,31 +986,67 @@ class LBAuth
 		return array($baseurl . $command . $sep . 'autht=' . $hash . '&user=' . rawurlencode($user), null);
 	}
 
-	// Returns array($content, $info) - same keys as mshttp_call2, plus errcode.
+	// No usable token. $tok: the token that was refused, the next call must not try
+	// it again.
+	private static function _request_failed($info, $key, $err, $tok = null)
+	{
+		$info['errcode'] = $err['error'];
+		$info['message'] = $err['message'];
+		if (self::_is_temporary($err)) {
+			$info['code'] = isset($err['code']) ? $err['code'] : null;
+			return array(null, $info);
+		}
+		self::_pause_set($key, '', $err['error']);
+		if ($tok) { self::_store_del_token($tok['serial'], $tok['user'], $tok['token']); }
+		$info['code'] = $err['error'] === 'badcredentials' ? 401 : null;
+		if (!empty($err['slow'])) { $info['errcode'] = 'tokentimeout'; }
+		return array(null, $info);
+	}
+
+	// Renew a token that is about to end. Returns the token to use, or an error if
+	// it has ended and there is no new one.
+	private static function _renew($ms, $key, $tok, $opts)
+	{
+		$left = intval($tok['validUntil']) - epoch2lox();
+		if ($left >= self::$REFRESH_THRESHOLD) { return $tok; }
+		if (empty($tok['acquired'])) {
+			if (self::_pause_blocks($key, self::_pause_all($key), 'renew')) { return $tok; }
+			if ($left <= 0) {
+				$new = self::get_token($ms, array_merge($opts, array('force' => 1)));
+				if (!$new['ok']) { return $new; }
+			} else {
+				$new = self::refresh_token($ms, $opts);
+				if (!$new['ok']) {
+					if (!self::_is_temporary($new)) { self::_pause_set($key, 'renew', $new['error']); }
+					return $tok;
+				}
+			}
+			$tok  = $new;
+			$left = intval($tok['validUntil']) - epoch2lox();
+		}
+		// A brand-new token that ends soon: wrong clock. Use it, but not one per call.
+		if ($left < self::$REFRESH_THRESHOLD) {
+			self::_pause_set($key, 'renew', 'validuntil');
+		} else {
+			self::_pause_clear($key, 'renew');
+		}
+		return $tok;
+	}
+
+	// Returns array($content, $info) - same keys as mshttp_call2, plus errcode, and
+	// sent: 0 as long as only the requests for token and key went out - the command
+	// itself was not sent then.
+	//
+	// errcode badcredentials: user and password were refused, do NOT try Basic Auth.
+	// errcode paused, refused: no usable token, or this command was refused with it, a
+	// moment ago. Nothing was sent, Basic Auth may work.
+	// token_timeout: time limit for getting a token, if it differs from timeout.
 	public static function request($ms, $command, $opts = array())
 	{
-		$info = array('code' => null, 'status' => null, 'error' => 1, 'message' => '', 'errcode' => null);
+		$info = array('code' => null, 'status' => null, 'error' => 1, 'message' => '', 'errcode' => null, 'sent' => 0);
 
 		// method/content gehoeren nur an das Kommando, nicht an getkey2 & Co.
 		$helper = self::_helper_opts($opts);
-
-		$tok = self::get_token($ms, $helper);
-		if (!$tok['ok']) {
-			$info['errcode'] = $tok['error']; $info['message'] = $tok['message'];
-			return array(null, $info);
-		}
-
-		$left = intval($tok['validUntil']) - epoch2lox();
-		if ($left <= 0) {
-			$tok = self::get_token($ms, array_merge($helper, array('force' => 1)));
-		} elseif ($left < self::$REFRESH_THRESHOLD) {
-			$r = self::refresh_token($ms, $helper);
-			if ($r['ok']) { $tok = $r; }
-		}
-		if (!$tok['ok']) {
-			$info['errcode'] = $tok['error']; $info['message'] = $tok['message'];
-			return array(null, $info);
-		}
 
 		$res = self::_resolve_ms_probing($ms, $helper);
 		if (!$res['ok']) {
@@ -754,12 +1054,44 @@ class LBAuth
 			return array(null, $info);
 		}
 
-		for ($attempt = 1; $attempt <= 2; $attempt++) {
-			list($url, $urlerr) = self::_sign_url($res['baseurl'], $command, $tok['token'], $tok['user'], $res, $helper);
-			if (!$url) {
-				$info['errcode'] = $urlerr['error']; $info['message'] = $urlerr['message'];
+		$key     = self::_pause_key($res, $opts);
+		$pauses  = self::_pause_all($key);
+		$refused = isset($pauses['']) && $pauses['']['reason'] === 'badcredentials';
+		if ($refused && self::_pause_blocks($key, $pauses, '')) {
+			$info['code'] = 401;
+			$info['errcode'] = 'badcredentials';
+			$info['message'] = 'Miniserver ' . $res['msnr'] . ' refused user and password, '
+			                 . self::_pause_text($pauses['']);
+			return array(null, $info);
+		}
+
+		$scopes = self::_command_scopes($command);
+		foreach ($scopes as $scope) {
+			if (self::_pause_blocks($key, $pauses, $scope)) {
+				$info['errcode'] = 'refused';
+				$info['message'] = "$command is refused with the token, " . self::_pause_text($pauses[$scope]);
 				return array(null, $info);
 			}
+		}
+
+		$tok = self::get_token($ms, array_merge($helper, array('cached' => 1)));
+		if (!$tok['ok']) {
+			if (!$refused && self::_pause_blocks($key, $pauses, '')) {
+				$info['errcode'] = 'paused';
+				$info['message'] = $pauses['']['reason'] . ', ' . self::_pause_text($pauses['']);
+				return array(null, $info);
+			}
+			$tok = self::get_token($ms, $helper);
+			if (!$tok['ok']) { return self::_request_failed($info, $key, $tok); }
+		}
+
+		$old = $tok;
+		$tok = self::_renew($ms, $key, $tok, $helper);
+		if (!$tok['ok']) { return self::_request_failed($info, $key, $tok, $old); }
+
+		while (true) {
+			list($url, $urlerr) = self::_sign_url($res['baseurl'], $command, $tok['token'], $tok['user'], $res, $helper);
+			if (!$url) { return self::_request_failed($info, $key, $urlerr, $tok); }
 
 			// Nur hier duerfen Methode und Rumpf mit - plus Standard-Inhaltstyp
 			$cmdopts = $opts;
@@ -768,6 +1100,7 @@ class LBAuth
 				$cmdopts['content_type'] = 'text/plain; charset=utf-8';
 			}
 
+			$info['sent'] = 1;
 			list($code, $body, $status) = self::_call($url, $cmdopts);
 			if ($code === null) {
 				$info['errcode'] = 'unreachable';
@@ -778,25 +1111,32 @@ class LBAuth
 			$info['code'] = $code; $info['status'] = $status;
 
 			if ($code == 401) {
-				// The token may be gone on the Miniserver although validUntil
-				// still looks fine. Fetch a new one and retry ONCE.
-				if ($attempt == 1) {
+				// The token may be gone on the Miniserver although validUntil still
+				// looks fine. Fetch a new one and retry ONCE - unless it is a new one
+				// already, or there was no usable one a moment ago.
+				if (empty($tok['acquired']) && empty($pauses['']['active'])) {
 					$fresh = self::get_token($ms, array_merge($helper, array('force' => 1)));
-					if ($fresh['ok']) { $tok = $fresh; continue; }
-					$info['errcode'] = $fresh['error']; $info['message'] = $fresh['message'];
-					return array(null, $info);
+					if (!$fresh['ok']) { return self::_request_failed($info, $key, $fresh, $tok); }
+					$tok = $fresh;
+					continue;
 				}
+				self::_pause_set($key, $scopes[0], 'revoked');
 				$info['errcode'] = 'revoked';
-				$info['message'] = "$command returned 401 twice - the token was revoked";
+				$info['message'] = "$command returned 401 with a new token";
 				return array(null, $info);
 			}
 
+			if ($refused) { self::_pause_clear($key, ''); }
 			if ($code < 200 || $code >= 300) {
+				if ($code == 403) { self::_pause_set($key, $scopes[1], 'forbidden'); }
 				$info['errcode'] = 'httperror';
 				$info['message'] = "$command FAILED - Error $code";
 				return array(null, $info);
 			}
 
+			foreach ($scopes as $scope) {
+				if (isset($pauses[$scope])) { self::_pause_clear($key, $scope); }
+			}
 			$info['error'] = 0; $info['message'] = 'Request ok';
 			return array($body, $info);
 		}

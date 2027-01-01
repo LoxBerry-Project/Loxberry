@@ -11,7 +11,7 @@ package LoxBerry::Auth;
 
 # Imported AFTER the package statement on purpose - the flock/O_* constants
 # have to land in this namespace, not in main::
-use Fcntl qw( :flock O_RDWR O_CREAT );
+use Fcntl qw( :flock O_RDWR O_CREAT O_EXCL O_NOFOLLOW );
 
 use base 'Exporter';
 
@@ -137,11 +137,12 @@ sub _rights_granted
 # Result objects
 ##################################################################
 
+# more: code = HTTP status, slow = only this request was not answered
 sub _err
 {
-	my ($code, $message) = @_;
+	my ($code, $message, %more) = @_;
 	print STDERR "LoxBerry::Auth: $code - $message\n" if ($DEBUG);
-	return { ok => 0, error => $code, message => $message };
+	return { %more, ok => 0, error => $code, message => $message };
 }
 
 ##################################################################
@@ -283,20 +284,259 @@ sub _store_put_token
 		}
 		$data->{$serial}{users} = {} if (! exists $data->{$serial}{users});
 		$data->{$serial}{users}{$user} = { %$tokendata };
+		# A number belongs to one Miniserver. After an exchange the old serial would
+		# be found first, and its token be refused, in every new process.
+		foreach my $other (grep { $_ ne $serial } keys %$data) {
+			delete $data->{$other}{msnr} if (defined $msmeta->{msnr} and defined $data->{$other}{msnr}
+				and $data->{$other}{msnr} eq $msmeta->{msnr});
+		}
 		return;
 	} );
 }
 
+# With token: only if it is still this one, another process may have stored a newer
 sub _store_del_token
 {
-	my ($serial, $user) = @_;
+	my ($serial, $user, $token) = @_;
 	return undef if (!$serial or !$user);
 	delete $tokencache{"$serial|$user"};
 	return _store_update( sub {
 		my ($data) = @_;
-		delete $data->{$serial}{users}{$user} if (exists $data->{$serial});
+		return if (! exists $data->{$serial});
+		my $have = $data->{$serial}{users}{$user};
+		delete $data->{$serial}{users}{$user}
+			if (!defined $token or !$have or ($have->{token} // '') eq $token);
 		return;
 	} );
+}
+
+##################################################################
+# Pause after a failure, shared by all processes and by Perl, PHP and Python
+#
+# Without it every call of every program would ask again: a wrong password then
+# gets the LoxBerry locked out by the Miniserver, a missing right issues one
+# unused token per call.
+#
+# The file is in the RAM disk (0600). An entry belongs to Miniserver, user and
+# the version of general.json (time and size) the process has read: after saving
+# new credentials there is no entry for them, and a daemon still running with
+# the old ones keeps its own. Nothing in it is derived from the password.
+# Scopes: "" = login and token, "renew" = renewal, "401:..." / "403:..." = this
+# kind of command is refused with the token.
+# If the file cannot be used, the pause only applies to this process.
+##################################################################
+our @PAUSE_STEPS = (60, 120, 240, 480, 900);
+# Basic Auth does the job meanwhile, so there is no hurry to try the token again
+our @PAUSE_STEPS_BASIC = (@PAUSE_STEPS, 1800, 3600);
+# One process tries again after a pause, the others wait this long for the result
+our $PAUSE_CLAIM = 20;
+our $PAUSE_MAX_ENTRIES = 200;
+
+our $pause_file;   # test hook
+my %pause_local;
+
+# Users sharing the file: root and loxberry. Any other user has its own.
+sub _pause_owners
+{
+	my $uid = getpwnam("loxberry");
+	return defined $uid ? (0, $uid) : (0);
+}
+
+sub _pause_file
+{
+	return $pause_file if ($pause_file);
+	return "$store_file.pause" if ($store_file);
+	my $name = 'loxberry_token_pause';
+	$name .= "_$>" if (! grep { $_ == $> } _pause_owners());
+	foreach my $folder ('/run/shm', '/dev/shm') {
+		return "$folder/$name.json" if (-d $folder);
+	}
+	return undef;
+}
+
+# The locked file, or undef. The folder is writable for everybody, so links and
+# files of strangers are not used.
+sub _pause_open
+{
+	my ($create) = @_;
+	my $file = _pause_file();
+	return undef if (!$file);
+	# Not O_CREAT for an existing file: the kernel (fs.protected_regular) refuses
+	# that to root in this folder if the file belongs to loxberry.
+	my $fh;
+	my $flags = O_RDWR | O_NOFOLLOW;
+	if ( ! sysopen($fh, $file, $flags)
+	     and ( !$create or ( ! sysopen($fh, $file, $flags | O_CREAT | O_EXCL, 0600)
+	                         and ! sysopen($fh, $file, $flags) ) ) ) {
+		print STDERR "LoxBerry::Auth: cannot open $file: $!\n" if ($DEBUG);
+		return undef;
+	}
+	my @owners = _pause_owners();
+	my $owner = (stat($fh))[4];
+	if ( ! grep { $_ == $owner } (@owners, $>) ) {
+		print STDERR "LoxBerry::Auth: $file belongs to somebody else\n" if ($DEBUG);
+		return undef;
+	}
+	chown $owners[1], -1, $fh if ($owner == 0 and $> == 0 and @owners > 1);
+	return undef if (! flock($fh, LOCK_EX));
+	return $fh;
+}
+
+# undef: no pause, because the caller brought a password of his own
+sub _pause_key
+{
+	my ($res, %opts) = @_;
+	return undef if (defined $opts{password} or !$res->{user});
+	return "$res->{msnr}|$res->{user}|$LoxBerry::System::generaljson_id|";
+}
+
+sub _pause_decode
+{
+	my ($fh) = @_;
+	my $data = _store_decode( do { local $/; <$fh> } );
+	foreach my $name (keys %$data) {
+		my $e = $data->{$name};
+		delete $data->{$name} if ( ref($e) ne 'HASH'
+			or grep { !defined $e->{$_} or $e->{$_} !~ /^\d+$/ } qw( until count ) );
+		# The check made strings of the numbers, Python wants numbers back
+		$e->{$_} += 0 for ( exists $data->{$name} ? qw( until count ) : () );
+	}
+	return $data;
+}
+
+# ASCII only: names with umlauts are the same in all three languages
+sub _pause_encode
+{
+	my ($data) = @_;
+	return JSON->new->ascii(1)->canonical(1)->encode($data);
+}
+
+# The entries of a key, { scope => entry } with active and left (seconds)
+sub _pause_all
+{
+	my ($key) = @_;
+	return {} if (!defined $key);
+	my %data = %pause_local;
+	my $file = _pause_file();
+	if ( $file and -e $file and my $fh = _pause_open(0) ) {
+		%data = ( %data, %{ _pause_decode($fh) } );
+		close($fh);
+	}
+	my %out;
+	foreach my $name (keys %data) {
+		next if (index($name, $key) != 0);
+		my $left = $data{$name}{until} - time;
+		# Longer than any pause: the clock was set back
+		$out{ substr($name, length($key)) } = { %{ $data{$name} }, left => $left,
+			active => ($left > 0 and $left <= $PAUSE_STEPS_BASIC[-1]) ? 1 : 0 };
+	}
+	return \%out;
+}
+
+# Read-modify-write under one lock. Returns the result of the callback.
+sub _pause_update
+{
+	my ($cb) = @_;
+	my $fh = _pause_open(1);
+	return $cb->(\%pause_local) if (!$fh);
+
+	my $data   = _pause_decode($fh);
+	my $before = _pause_encode($data);
+	my $result = $cb->($data);
+	my @keep = sort { $data->{$b}{until} <=> $data->{$a}{until} }
+	           grep { $data->{$_}{until} > time - 86400 } keys %$data;
+	splice(@keep, $PAUSE_MAX_ENTRIES) if (@keep > $PAUSE_MAX_ENTRIES);
+	my %kept = map { $_ => $data->{$_} } @keep;
+	my $after = _pause_encode(\%kept);
+	my $ok = 1;
+	if ($after ne $before) {
+		seek($fh, 0, 0);
+		$ok = ( print $fh $after );
+		truncate($fh, length($after)) if ($ok);
+	}
+	$ok = 0 if (! close($fh));   # releases the lock
+	return $ok ? $result : $cb->(\%pause_local);
+}
+
+# Remember a failure. Another process that failed at the same time counts once.
+sub _pause_set
+{
+	my ($key, $scope, $reason) = @_;
+	return if (!defined $key);
+	_pause_update( sub {
+		my ($data) = @_;
+		my $entry = $data->{"$key$scope"} || { count => 0, until => 0 };
+		return if ($entry->{until} > time and !$entry->{claim});
+		my @steps = $reason eq 'badcredentials' ? @PAUSE_STEPS : @PAUSE_STEPS_BASIC;
+		my $count = $entry->{count} + 1;
+		$data->{"$key$scope"} = { reason => $reason, count => $count,
+			until => time + $steps[ $count > @steps ? -1 : $count - 1 ] };
+		return;
+	} );
+	return;
+}
+
+# The pause is over: only the first caller gets 1 and may try again
+sub _pause_claim
+{
+	my ($key, $scope) = @_;
+	return _pause_update( sub {
+		my ($data) = @_;
+		my $entry = $data->{"$key$scope"};
+		return 1 if (!$entry);
+		return 0 if ($entry->{until} > time and $entry->{until} <= time + $PAUSE_STEPS_BASIC[-1]);
+		$entry->{until} = time + $PAUSE_CLAIM;
+		$entry->{claim} = 1;
+		return 1;
+	} );
+}
+
+sub _pause_clear
+{
+	my ($key, $scope) = @_;
+	return if (!defined $key);
+	delete $pause_local{"$key$scope"};
+	_pause_update( sub { delete $_[0]->{"$key$scope"}; return; } ) if ( _pause_all($key)->{$scope} );
+	return;
+}
+
+# True as long as nothing may be tried
+sub _pause_blocks
+{
+	my ($key, $entry, $scope) = @_;
+	return 0 if (!$entry);
+	return ( $entry->{active} or ! _pause_claim($key, $scope) ) ? 1 : 0;
+}
+
+sub _pause_text
+{
+	my ($entry) = @_;
+	my $left = $entry->{left} > $PAUSE_CLAIM ? $entry->{left} : $PAUSE_CLAIM;
+	return sprintf( "next attempt at %02d:%02d:%02d", (localtime(time + $left))[2,1,0] );
+}
+
+# No answer, overloaded, or locked out (403, 429): trying again helps, and Basic
+# Auth would fail in the same way.
+sub _is_temporary
+{
+	my ($err) = @_;
+	return $err->{slow} ? 0 : 1 if ($err->{error} eq 'unreachable');
+	return 0 if ($err->{error} ne 'httperror');
+	my $code = $err->{code} || 0;
+	return ( $code == 403 or $code == 429 or $code >= 500 ) ? 1 : 0;
+}
+
+# A refused login (401) counts for all commands of the kind (dev/sps), because a
+# lockout is near. A missing right (403) only for the one input or path.
+sub _command_scopes
+{
+	my ($command) = @_;
+	my ($path) = split(/\?/, lc($command));
+	$path = '' if (!defined $path);
+	$path =~ s{^/?j?}{};
+	my @parts = split(/\//, $path, -1);
+	return map { my $n = $_->[1] > @parts ? scalar(@parts) : $_->[1];
+	             $_->[0] . join('/', @parts[0 .. $n - 1]) } (['401:', 2], ['403:', 4]);
 }
 
 ##################################################################
@@ -515,7 +755,7 @@ sub _ms_api
 	my ($code, $body) = _call($res->{baseurl} . '/jdev/cfg/api', %opts);
 	return _err('unreachable', "$res->{baseurl} did not answer") if (!defined $code);
 	$code = _effective_code($code, $body);
-	return _err('httperror', "jdev/cfg/api returned $code") if ($code != 200);
+	return _err('httperror', "jdev/cfg/api returned $code", code => $code) if ($code != 200);
 
 	my $api = _parse_api_value( _ll_value($body) );
 	return _err('parseerror', 'jdev/cfg/api could not be parsed') if (!$api);
@@ -532,7 +772,7 @@ sub _getkey2
 	return _err('unreachable', "$res->{baseurl} did not answer") if (!defined $code);
 	$code = _effective_code($code, $body);
 	return _err('badcredentials', "getkey2 returned $code for user $user") if ($code == 401);
-	return _err('httperror', "getkey2 returned $code") if ($code != 200);
+	return _err('httperror', "getkey2 returned $code", code => $code) if ($code != 200);
 
 	my $v = _ll_value($body);
 	return _err('parseerror', 'getkey2 could not be parsed') if (ref($v) ne 'HASH');
@@ -583,7 +823,38 @@ sub _resolve_ms_probing
 # get_token
 ##################################################################
 
+# A valid token, from the store or from the Miniserver. Always asks if there is
+# none (force: anyway), but the result starts or ends the pause of request().
+# cached: do not ask the Miniserver.
 sub get_token
+{
+	my ($ms, %opts) = @_;
+	my $tok = _get_token($ms, %opts);
+	if ( $tok->{acquired} or ( !$tok->{ok} and $tok->{error} !~ /^(?:msnotfound|notoken)$/
+	                           and ! _is_temporary($tok) ) ) {
+		my $res = _resolve_ms($ms, %opts);
+		my $key = $res->{ok} ? _pause_key($res, %opts) : undef;
+		if (! $tok->{ok}) {
+			_pause_set($key, '', $tok->{error});
+		} elsif (! $tok->{stored}) {
+			# Every new process would fetch another one
+			_pause_set($key, '', 'notstored');
+		} else {
+			_pause_clear($key, '');
+		}
+	}
+	return $tok;
+}
+
+# gettoken takes longer than a value, callers may allow more time for it
+sub _token_timeout
+{
+	my (%opts) = @_;
+	$opts{timeout} = $opts{token_timeout} if ($opts{token_timeout});
+	return %opts;
+}
+
+sub _get_token
 {
 	my ($ms, %opts) = @_;
 
@@ -623,6 +894,8 @@ sub get_token
 		}
 	}
 
+	return _err('notoken', "No token stored for user $user") if ($opts{cached});
+
 	# Without a password nothing can be fetched - check that before bothering
 	# the Miniserver with a single request.
 	my $password = $res->{password};
@@ -657,13 +930,13 @@ sub get_token
 	        . _client_uuid($user) . '/'
 	        . URI::Escape::uri_escape($info);
 
-	my ($code, $body) = _call($url, %opts);
-	return _err('unreachable', "$res->{baseurl} did not answer") if (!defined $code);
+	my ($code, $body) = _call($url, _token_timeout(%opts));
+	return _err('unreachable', "$res->{baseurl} did not answer to gettoken", slow => 1) if (!defined $code);
 	$code = _effective_code($code, $body);
 	# A wrong user or password shows up here, NOT at getkey2 - getkey2 answers
 	# 200 even for a user that does not exist.
 	return _err('badcredentials', "gettoken returned 401 for user $user") if ($code == 401);
-	return _err('httperror', "gettoken returned $code") if ($code != 200);
+	return _err('httperror', "gettoken returned $code", code => $code) if ($code != 200);
 
 	my $v = _ll_value($body);
 	return _err('parseerror', 'gettoken could not be parsed') if (ref($v) ne 'HASH' or !$v->{token});
@@ -682,7 +955,7 @@ sub get_token
 		acquired   => LoxBerry::System::epoch2lox(),
 		info       => $info,
 	);
-	_store_put_token( $serial, $user, {
+	my $stored = _store_put_token( $serial, $user, {
 		msnr          => $res->{msnr},
 		name          => $res->{name},
 		is_lbsystem   => $res->{is_lbsystem},
@@ -692,7 +965,7 @@ sub get_token
 	}, \%tokendata );
 
 	return { ok => 1, %tokendata, user => $user, serial => $serial,
-	         firmware => $firmware, msnr => $res->{msnr} };
+	         firmware => $firmware, msnr => $res->{msnr}, stored => defined $stored ? 1 : 0 };
 }
 ##################################################################
 # token_info / refresh_token / kill_token / request
@@ -760,12 +1033,12 @@ sub refresh_token
 	        . '?autht=' . URI::Escape::uri_escape($have->{token})
 	        . '&user=' . URI::Escape::uri_escape($have->{user});
 
-	my ($code, $body) = _call($url, %opts);
-	return _err('unreachable', "$res->{baseurl} did not answer") if (!defined $code);
+	my ($code, $body) = _call($url, _token_timeout(%opts));
+	return _err('unreachable', "$res->{baseurl} did not answer to refreshjwt", slow => 1) if (!defined $code);
 	$code = _effective_code($code, $body);
 	return _err('revoked', "refreshjwt returned 401 - the token was not accepted")
 		if ($code == 401);
-	return _err('httperror', "refreshjwt returned $code") if ($code != 200);
+	return _err('httperror', "refreshjwt returned $code", code => $code) if ($code != 200);
 
 	my $v = _ll_value($body);
 	return _err('parseerror', 'refreshjwt could not be parsed') if (ref($v) ne 'HASH' or !$v->{token});
@@ -828,37 +1101,71 @@ sub _sign_url
 	         . '&user=' . URI::Escape::uri_escape($user), undef );
 }
 
+# No usable token. tok: the token that was refused, the next call must not try it again.
+sub _request_failed
+{
+	my ($info, $key, $err, $tok) = @_;
+	$info->{errcode} = $err->{error};
+	$info->{message} = $err->{message};
+	if ( _is_temporary($err) ) {
+		$info->{code} = $err->{code};
+		return (undef, $info);
+	}
+	_pause_set($key, '', $err->{error});
+	_store_del_token($tok->{serial}, $tok->{user}, $tok->{token}) if ($tok);
+	$info->{code} = $err->{error} eq 'badcredentials' ? 401 : undef;
+	$info->{errcode} = 'tokentimeout' if ($err->{slow});
+	return (undef, $info);
+}
+
+# Renew a token that is about to end. Returns the token to use, or an error if it
+# has ended and there is no new one.
+sub _renew
+{
+	my ($ms, $key, $tok, %opts) = @_;
+	my $left = int($tok->{validUntil}) - LoxBerry::System::epoch2lox();
+	return $tok if ($left >= $REFRESH_THRESHOLD);
+	if (! $tok->{acquired}) {
+		return $tok if ( _pause_blocks($key, _pause_all($key)->{renew}, 'renew') );
+		my $new;
+		if ($left <= 0) {
+			$new = get_token($ms, %opts, force => 1);
+			return $new if (! $new->{ok});
+		} else {
+			$new = refresh_token($ms, %opts);
+			if (! $new->{ok}) {
+				_pause_set($key, 'renew', $new->{error}) if (! _is_temporary($new));
+				return $tok;
+			}
+		}
+		$tok  = $new;
+		$left = int($tok->{validUntil}) - LoxBerry::System::epoch2lox();
+	}
+	# A brand-new token that ends soon: wrong clock. Use it, but not one per call.
+	if ($left < $REFRESH_THRESHOLD) {
+		_pause_set($key, 'renew', 'validuntil');
+	} else {
+		_pause_clear($key, 'renew');
+	}
+	return $tok;
+}
+
 # Runs a Miniserver command with token authentication.
 # Returns ($content, \%info) - same keys as LoxBerry::IO::mshttp_call2, plus
-# errcode carrying the error code of this lib.
+# errcode carrying the error code of this lib, and sent: 0 as long as only the
+# requests for token and key went out - the command itself was not sent then.
+#
+# errcode badcredentials: user and password were refused, do NOT try Basic Auth.
+# errcode paused, refused: no usable token, or this command was refused with it, a
+# moment ago. Nothing was sent, Basic Auth may work.
+# token_timeout: time limit for getting a token, if it differs from timeout.
 sub request
 {
 	my ($ms, $command, %opts) = @_;
-	my %info = ( code => undef, status => undef, error => 1, message => '', errcode => undef );
+	my %info = ( code => undef, status => undef, error => 1, message => '', errcode => undef, sent => 0 );
 
 	# method/content gehoeren nur an das Kommando, nicht an getkey2 & Co.
 	my %helper = _helper_opts(%opts);
-
-	my $tok = get_token($ms, %helper);
-	if (! $tok->{ok}) {
-		$info{errcode} = $tok->{error};
-		$info{message} = $tok->{message};
-		return (undef, \%info);
-	}
-
-	# expired -> new token; below the threshold -> renew without a password
-	my $left = int($tok->{validUntil}) - LoxBerry::System::epoch2lox();
-	if ($left <= 0) {
-		$tok = get_token($ms, %helper, force => 1);
-	} elsif ($left < $REFRESH_THRESHOLD) {
-		my $r = refresh_token($ms, %helper);
-		$tok = $r if ( $r->{ok} );
-	}
-	if (! $tok->{ok}) {
-		$info{errcode} = $tok->{error};
-		$info{message} = $tok->{message};
-		return (undef, \%info);
-	}
 
 	my $res = _resolve_ms_probing($ms, %helper);
 	if (! $res->{ok}) {
@@ -867,14 +1174,45 @@ sub request
 		return (undef, \%info);
 	}
 
-	foreach my $attempt (1, 2) {
-		my ($url, $urlerr) = _sign_url($res->{baseurl}, $command, $tok->{token},
-		                               $tok->{user}, $res, %helper);
-		if (!$url) {
-			$info{errcode} = $urlerr->{error};
-			$info{message} = $urlerr->{message};
+	my $key     = _pause_key($res, %opts);
+	my $pauses  = _pause_all($key);
+	my $login   = $pauses->{''};
+	my $refused = ( $login and $login->{reason} eq 'badcredentials' ) ? 1 : 0;
+	if ( $refused and _pause_blocks($key, $login, '') ) {
+		$info{code}    = 401;
+		$info{errcode} = 'badcredentials';
+		$info{message} = "Miniserver $res->{msnr} refused user and password, " . _pause_text($login);
+		return (undef, \%info);
+	}
+
+	my @scopes = _command_scopes($command);
+	foreach my $scope (@scopes) {
+		if ( _pause_blocks($key, $pauses->{$scope}, $scope) ) {
+			$info{errcode} = 'refused';
+			$info{message} = "$command is refused with the token, " . _pause_text($pauses->{$scope});
 			return (undef, \%info);
 		}
+	}
+
+	my $tok = get_token($ms, %helper, cached => 1);
+	if (! $tok->{ok}) {
+		if ( !$refused and _pause_blocks($key, $login, '') ) {
+			$info{errcode} = 'paused';
+			$info{message} = "$login->{reason}, " . _pause_text($login);
+			return (undef, \%info);
+		}
+		$tok = get_token($ms, %helper);
+		return _request_failed(\%info, $key, $tok) if (! $tok->{ok});
+	}
+
+	my $old = $tok;
+	$tok = _renew($ms, $key, $tok, %helper);
+	return _request_failed(\%info, $key, $tok, $old) if (! $tok->{ok});
+
+	while (1) {
+		my ($url, $urlerr) = _sign_url($res->{baseurl}, $command, $tok->{token},
+		                               $tok->{user}, $res, %helper);
+		return _request_failed(\%info, $key, $urlerr, $tok) if (!$url);
 
 		# Nur hier duerfen Methode und Rumpf mit - plus der Standard-Inhaltstyp
 		my %cmdopts = %opts;
@@ -883,6 +1221,7 @@ sub request
 			$cmdopts{content_type} = 'text/plain; charset=utf-8';
 		}
 
+		$info{sent} = 1;
 		my ($code, $body, $status) = _call($url, %cmdopts);
 		if (!defined $code) {
 			$info{errcode} = 'unreachable';
@@ -896,28 +1235,31 @@ sub request
 
 		if ($code == 401) {
 			# The token may have been deleted on the Miniserver although
-			# validUntil still looks fine. Fetch a new one and retry ONCE.
-			if ($attempt == 1) {
+			# validUntil still looks fine. Fetch a new one and retry ONCE - unless
+			# it is a new one already, or there was no usable one a moment ago.
+			if ( ! $tok->{acquired} and ! ($login and $login->{active}) ) {
 				my $fresh = get_token($ms, %helper, force => 1);
-				if ($fresh->{ok}) {
-					$tok = $fresh;
-					next;
-				}
-				$info{errcode} = $fresh->{error};
-				$info{message} = $fresh->{message};
-				return (undef, \%info);
+				return _request_failed(\%info, $key, $fresh, $tok) if (! $fresh->{ok});
+				$tok = $fresh;
+				next;
 			}
+			_pause_set($key, $scopes[0], 'revoked');
 			$info{errcode} = 'revoked';
-			$info{message} = "$command returned 401 twice - the token was revoked";
+			$info{message} = "$command returned 401 with a new token";
 			return (undef, \%info);
 		}
 
+		_pause_clear($key, '') if ($refused);
 		if ($code < 200 or $code >= 300) {
+			_pause_set($key, $scopes[1], 'forbidden') if ($code == 403);
 			$info{errcode} = 'httperror';
 			$info{message} = "$command FAILED - Error $code";
 			return (undef, \%info);
 		}
 
+		foreach my $scope (@scopes) {
+			_pause_clear($key, $scope) if ($pauses->{$scope});
+		}
 		$info{error}   = 0;
 		$info{message} = 'Request ok';
 		return ($body, \%info);

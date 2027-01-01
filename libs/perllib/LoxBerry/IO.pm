@@ -23,7 +23,7 @@ our @EXPORT = qw (
 	
 );
 
-our $VERSION = "3.0.0.1";
+our $VERSION = "4.0.0.1";
 our $DEBUG = 0;
 our $mem_sendall = 0;
 our $mem_sendall_sec = 3600;
@@ -291,6 +291,69 @@ sub mshttp_get
 }
 
 #####################################################
+# Token authentication (#1211)
+# A Miniserver with Authmethod "token" in general.json is asked through
+# LoxBerry::Auth. Returns ($body, \%info) when the token path produced the
+# answer, or an empty list when the caller has to use Basic Auth - because the
+# Miniserver is not set to token, or because the token could not be used
+# (firmware too old, missing right, revoked ...).
+# A command the Miniserver answered with an error (e.g. 404 for an unknown
+# input), an unreachable or locked Miniserver and a refused user or password
+# (401) are NOT repeated with Basic Auth - the result would be the same, and one
+# more refused login. LoxBerry::Auth remembers failures for a while, for all
+# processes: no new token and no new login attempt on every call.
+#
+# The file system (/dev/fslist, /dev/fsget ...) and the statistics (/stats)
+# go through Basic Auth right away: the token (rights APP + SYSWS) is refused
+# there - 403 for /dev/fs*, 401 for /stats - measured on a Gen 1 with
+# 17.3.11.23. A 403 on any other command is tried once more with Basic Auth, too.
+#####################################################
+my %token_fallback_logged;
+# Getting a token may take longer than a value, at least on a Gen 1
+our $TOKEN_TIMEOUT = 5;
+our $TOKEN_EXCLUDED = qr{^/?(?:j?dev/fs|stats(?:[/?]|$))}i;
+
+sub _token_request
+{
+	my ($msnr, $command, $timeout) = @_;
+
+	my %ms = LoxBerry::System::get_miniservers();
+	return () if ( !$ms{$msnr} or !defined $ms{$msnr}{Authmethod} or $ms{$msnr}{Authmethod} ne 'token' );
+	return () if ( $command =~ $TOKEN_EXCLUDED );
+
+	require LoxBerry::Auth;
+	my ($body, $info) = LoxBerry::Auth::request($msnr, $command, timeout => $timeout,
+		token_timeout => ( $timeout && $timeout > $TOKEN_TIMEOUT ? $timeout : $TOKEN_TIMEOUT ));
+	return ($body, $info) if (! $info->{error});
+
+	my $errcode = defined $info->{errcode} ? $info->{errcode} : '';
+	if ( $errcode eq 'refused' or $errcode eq 'revoked'
+	     or ( $errcode eq 'httperror' and defined $info->{code} and $info->{code} == 403 and $info->{sent} ) ) {
+		if (! $token_fallback_logged{"$msnr/403"}++) {
+			print STDERR "LoxBerry::IO: $command is not allowed with the token at Miniserver $msnr - using Basic Auth\n";
+		}
+		return ();
+	}
+	if ( $errcode eq 'badcredentials' ) {
+		$info->{status} = $info->{message};
+		if (! $token_fallback_logged{"$msnr/401"}++) {
+			print STDERR "LoxBerry::IO: Miniserver $msnr refuses user and password - no value is sent or read until they are corrected\n";
+		}
+		return ($body, $info);
+	}
+	if ( $errcode eq 'unreachable' or ( $errcode eq 'httperror' and defined $info->{code} ) ) {
+		print STDERR "mshttp (token): $command FAILED - $info->{message}\n" if ($DEBUG);
+		return ($body, $info);
+	}
+
+	# Once per process - a daemon calling every second must not flood its log
+	if (! $token_fallback_logged{$msnr}++) {
+		print STDERR "LoxBerry::IO: token authentication at Miniserver $msnr not possible ($errcode: $info->{message}) - using Basic Auth\n";
+	}
+	return ();
+}
+
+#####################################################
 # Miniserver REST Call
 # Param 1: Miniserver number
 # Param 2: Full URL without hostname (e.g. '/dev/sps/io/...'
@@ -317,25 +380,39 @@ sub _mshttp_call
 		return (undef, 601, undef, 1);
 	}
 	
-	my $FullURI = $ms{$msnr}{FullURI};
-	
-	my $url = $FullURI . $command;
-	my $ua = LWP::UserAgent->new;
-	$ua->timeout(1);
-	$ua->ssl_opts( SSL_verify_mode => 0, verify_hostname => 0 );
-	my $response = $ua->get($url);
-	# If the request completely fails
-	if ($response->is_error) {
-		print STDERR "mshttp_call: $url FAILED - Error " . $response->status_line . "\n" if ($DEBUG);
-		# LWP reports its own errors as 500 too
-		my $internal = ($response->header('Client-Warning') // '') eq 'Internal response';
-		my $notreached = $internal ? $response->message =~ /^Can't connect/ : $response->code >= 500;
-		return (undef, $response->code, undef, $notreached ? 1 : 0);
+	my $content;   # bytes as sent by the Miniserver
+	my ($tbody, $tinfo) = _token_request($msnr, $command, 1);
+	if ($tinfo) {
+		if ($tinfo->{error}) {
+			# LWP reports a connection that never happened as 500 - callers know that code
+			my $tcode = $tinfo->{code};
+			my $notreached = $tinfo->{errcode} eq 'badcredentials' ? 1
+			               : defined $tcode ? $tcode >= 500 : !$tinfo->{sent};
+			return (undef, defined $tcode ? $tcode : 500, undef, $notreached ? 1 : 0);
+		}
+		# LWP decodes text and XML, but not application/json
+		$content = utf8::is_utf8($tbody) ? Encode::encode_utf8($tbody) : $tbody;
+	} else {
+		my $FullURI = $ms{$msnr}{FullURI};
+		
+		my $url = $FullURI . $command;
+		my $ua = LWP::UserAgent->new;
+		$ua->timeout(1);
+		$ua->ssl_opts( SSL_verify_mode => 0, verify_hostname => 0 );
+		my $response = $ua->get($url);
+		# If the request completely fails
+		if ($response->is_error) {
+			print STDERR "mshttp_call: $command FAILED - Error " . $response->status_line . "\n" if ($DEBUG);
+			# LWP reports its own errors as 500 too
+			my $internal = ($response->header('Client-Warning') // '') eq 'Internal response';
+			my $notreached = $internal ? $response->message =~ /^Can't connect/ : $response->code >= 500;
+			return (undef, $response->code, undef, $notreached ? 1 : 0);
+		}
+		
+		$content = $response->content;
 	}
-	#require Data::Dumper;
-	# print STDERR Data::Dumper::Dumper ($response);
 	
-	my $resp = Encode::encode_utf8($response->content);
+	my $resp = Encode::encode_utf8($content);
 		
 	$resp =~ /value\=\"(.*?)\"/;
 	my $value=$1;
@@ -380,24 +457,45 @@ sub mshttp_call2
 		return (undef, \%responseinfo);
 	}
 	
-	my $FullURI = $ms{$msnr}{FullURI};
-	
-	my $url = $FullURI . $command;
-	my $ua = LWP::UserAgent->new;
-	$ua->timeout($timeout);
-	$ua->ssl_opts( SSL_verify_mode => $ssl_verify_mode, verify_hostname => $ssl_verify_hostname );
-	my $response = $ua->get($url);
-	$responseinfo{code} = $response->code;
-	$responseinfo{status} = $response->status_line;
-	$responseinfo{error} = 1;
-	# If the request completely fails
-	if ($response->is_error) {
-		
-		print STDERR "mshttp_call2: $command FAILED - Error " . $response->code . ": " . $response->status_line . "\n" if ($DEBUG);
-		$responseinfo{message} = "$command FAILED - Error " . $response->code . ": " . $response->status_line;
-		return (undef, \%responseinfo);
+	my $content;
+	my $raw;
+	# A download into a file keeps the unchanged bytes (image, backup), but
+	# LoxBerry::Auth returns text only - so it always goes through Basic Auth.
+	my ($tbody, $tinfo) = defined $filename ? () : _token_request($msnr, $command, $timeout);
+	if ($tinfo) {
+		$responseinfo{code} = defined $tinfo->{code} ? $tinfo->{code} : 500;
+		$responseinfo{status} = defined $tinfo->{status} ? $tinfo->{status} : $tinfo->{message};
+		# error stays 1 on success as well - same as the Basic Auth path below
+		$responseinfo{error} = 1;
+		$responseinfo{authmethod} = 'token';
+		if ($tinfo->{error}) {
+			$responseinfo{message} = "$command FAILED - Error " . $responseinfo{code} . ": " . $responseinfo{status};
+			return (undef, \%responseinfo);
+		}
+		$content = $tbody;
+	} else {
+		my $FullURI = $ms{$msnr}{FullURI};
+
+		my $url = $FullURI . $command;
+		my $ua = LWP::UserAgent->new;
+		$ua->timeout($timeout);
+		$ua->ssl_opts( SSL_verify_mode => $ssl_verify_mode, verify_hostname => $ssl_verify_hostname );
+		my $response = $ua->get($url);
+		$responseinfo{code} = $response->code;
+		$responseinfo{status} = $response->status_line;
+		$responseinfo{error} = 1;
+		$responseinfo{authmethod} = 'basicauth';
+		# If the request completely fails
+		if ($response->is_error) {
+
+			print STDERR "mshttp_call2: $command FAILED - Error " . $response->code . ": " . $response->status_line . "\n" if ($DEBUG);
+			$responseinfo{message} = "$command FAILED - Error " . $response->code . ": " . $response->status_line;
+			return (undef, \%responseinfo);
+		}
+		$content = $response->decoded_content;
+		$raw = $response->decoded_content( charset => "none" ) if (defined $filename);
 	}
-	
+
 	$responseinfo{message} = "Request ok";
 	
 	# my $resp = Encode::encode_utf8($response->content);
@@ -407,7 +505,7 @@ sub mshttp_call2
 		if( !$filename ) {
 			require HTML::Entities;
 			print STDERR "mshttp_call2:Some lines of the response:\n";
-			print STDERR HTML::Entities::encode_entities( substr( $response->decoded_content, 0, 500 ), '<>&"') . " [...]\n";
+			print STDERR HTML::Entities::encode_entities( substr( $content, 0, 500 ), '<>&"') . " [...]\n";
 		}
 	}
 	
@@ -417,7 +515,7 @@ sub mshttp_call2
 		eval {
 			open(my $fh, ">", $filename) or die "$!\n";
 			binmode $fh;
-			print $fh $response->decoded_content( charset => "none" );
+			print $fh $raw;
 			close $fh;
 		};
 		if($@) {
@@ -429,7 +527,7 @@ sub mshttp_call2
 			
 	}
 	
-	return ($response->decoded_content, \%responseinfo);
+	return ($content, \%responseinfo);
 	
 }
 

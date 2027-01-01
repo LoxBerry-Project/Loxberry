@@ -254,6 +254,69 @@ function _mem_write($memfile, $mem)
 	chgrp($memfile, "loxberry");
 }
 
+// _token_request (#1211)
+// A Miniserver with Authmethod "token" in general.json is asked through
+// LBAuth (loxberry_auth.php). Returns array($body, $info) when the token path
+// produced the answer, or null when the caller has to use Basic Auth - because
+// the Miniserver is not set to token, or because the token could not be used
+// (firmware too old, missing right, revoked ...).
+// A command the Miniserver answered with an error (e.g. 404 for an unknown
+// input), an unreachable or locked Miniserver and a refused user or password
+// (401) are NOT repeated with Basic Auth - the result would be the same, and one
+// more refused login. LBAuth remembers failures for a while, for all processes:
+// no new token and no new login attempt on every call.
+// The file system (/dev/fslist, /dev/fsget ...) and the statistics (/stats)
+// go through Basic Auth right away: the token (rights APP + SYSWS) is refused
+// there - 403 for /dev/fs*, 401 for /stats - measured on a Gen 1 with
+// 17.3.11.23. A 403 on any other command is tried once more with Basic Auth, too.
+function _token_request($msnr, $command, $timeout)
+{
+	static $fallback_logged = array();
+
+	$ms = LBSystem::get_miniservers();
+	if (!isset($ms[$msnr]['Authmethod']) || $ms[$msnr]['Authmethod'] !== 'token') {
+		return null;
+	}
+	if (preg_match('#^/?(?:j?dev/fs|stats(?:[/?]|$))#i', $command)) {
+		return null;
+	}
+
+	require_once "loxberry_auth.php";
+	list($body, $info) = LBAuth::request($msnr, $command, array(
+		'timeout' => $timeout, 'token_timeout' => max($timeout, 5)));
+	if (empty($info['error'])) {
+		return array($body, $info);
+	}
+
+	$errcode = isset($info['errcode']) ? $info['errcode'] : '';
+	if ($errcode === 'refused' || $errcode === 'revoked'
+	    || ($errcode === 'httperror' && isset($info['code']) && $info['code'] == 403 && !empty($info['sent']))) {
+		if (empty($fallback_logged["$msnr/403"])) {
+			$fallback_logged["$msnr/403"] = true;
+			error_log("loxberry_io: $command is not allowed with the token at Miniserver $msnr - using Basic Auth");
+		}
+		return null;
+	}
+	if ($errcode === 'badcredentials') {
+		$info['status'] = $info['message'];
+		if (empty($fallback_logged["$msnr/401"])) {
+			$fallback_logged["$msnr/401"] = true;
+			error_log("loxberry_io: Miniserver $msnr refuses user and password - no value is sent or read until they are corrected");
+		}
+		return array($body, $info);
+	}
+	if ($errcode === 'unreachable' || ($errcode === 'httperror' && $info['code'] !== null)) {
+		return array($body, $info);
+	}
+
+	// Once per process
+	if (empty($fallback_logged[$msnr])) {
+		$fallback_logged[$msnr] = true;
+		error_log("loxberry_io: token authentication at Miniserver $msnr not possible ($errcode: " . $info['message'] . ") - using Basic Auth");
+	}
+	return null;
+}
+
 // mshttp_call
 // Returns: array( $value, $code, $resp )
 function mshttp_call($msnr, $command) 
@@ -273,28 +336,40 @@ function _mshttp_call($msnr, $command, $connecttimeout = null)
 		return array (null, 601, null, true);
 	}
 	
-	$FullURI = $ms[$msnr]['FullURI'];
-	
-	$url = $FullURI . $command;
-	
-	$ch = curl_init($url); 
-	curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-	curl_setopt($ch, CURLOPT_HEADER, false);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-	if($connecttimeout) {
-		curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $connecttimeout);
-	}
-	$resp = curl_exec($ch);
-	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-	// Still 0 if there was no connection, so nothing was sent
-	$pretransfer = curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
-	unset($ch);
-	
-	if($curl_code != 200) {	
-   // echo "Errors occured\n";
-		error_log("mshttp_call: Error fetching $url: HTTP $curl_code");
-		return array (null, 500, null, $curl_code >= 500 || ($curl_code == 0 && $pretransfer == 0));
+	$tok = _token_request($msnr, $command, $connecttimeout ? $connecttimeout : 5);
+	if ($tok !== null) {
+		list($resp, $tinfo) = $tok;
+		if (!empty($tinfo['error'])) {
+			error_log("mshttp_call: Error fetching $command (token): " . $tinfo['message']);
+			if ($tinfo['errcode'] === 'badcredentials') {
+				return array (null, 500, null, true);
+			}
+			return array (null, 500, null, $tinfo['code'] !== null ? $tinfo['code'] >= 500 : empty($tinfo['sent']));
+		}
+	} else {
+		$FullURI = $ms[$msnr]['FullURI'];
+		
+		$url = $FullURI . $command;
+		
+		$ch = curl_init($url); 
+		curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+		curl_setopt($ch, CURLOPT_HEADER, false);
+		curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+		curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+		if($connecttimeout) {
+			curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, $connecttimeout);
+		}
+		$resp = curl_exec($ch);
+		$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+		// Still 0 if there was no connection, so nothing was sent
+		$pretransfer = curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
+		unset($ch);
+		
+		if($curl_code != 200) {	
+			// echo "Errors occured\n";
+			error_log("mshttp_call: Error fetching $url: HTTP $curl_code");
+			return array (null, 500, null, $curl_code >= 500 || ($curl_code == 0 && $pretransfer == 0));
+		}
 	}
 	
 	preg_match ( '/value\=\"(.*?)\"/' , $resp, $matches );
@@ -342,29 +417,45 @@ function mshttp_call2($msnr, $command, $options = array())
 		return array(null, $responseinfo);
 	}
 
-	$FullURI = $ms[$msnr]['FullURI'];
-	$url = $FullURI . $command;
+	// A download into a file always goes through Basic Auth, like in Perl and Python
+	$tok = $filename === null ? _token_request($msnr, $command, $timeout) : null;
+	if ($tok !== null) {
+		list($resp, $tinfo) = $tok;
+		$responseinfo['code'] = $tinfo['code'] !== null ? $tinfo['code'] : 0;
+		$responseinfo['status'] = $tinfo['status'] !== null ? $tinfo['status'] : $tinfo['message'];
+		$responseinfo['authmethod'] = 'token';
+		if (!empty($tinfo['error'])) {
+			$responseinfo['error'] = 1;
+			$responseinfo['message'] = "$command FAILED - Error " . $responseinfo['code'] . ": " . $responseinfo['status'];
+			error_log("mshttp_call2: " . $responseinfo['message']);
+			return array(null, $responseinfo);
+		}
+	} else {
+		$FullURI = $ms[$msnr]['FullURI'];
+		$url = $FullURI . $command;
 
-	$ch = curl_init($url);
-	curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-	curl_setopt($ch, CURLOPT_HEADER, false);
-	curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $ssl_verify_mode ? true : false);
-	curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, $ssl_verify_hostname ? 2 : 0);
-	$resp = curl_exec($ch);
-	$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-	$curl_error = curl_error($ch);
-	unset($ch);
+		$ch = curl_init($url);
+		curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+		curl_setopt($ch, CURLOPT_HEADER, false);
+		curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+		curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, $ssl_verify_mode ? true : false);
+		curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, $ssl_verify_hostname ? 2 : 0);
+		$resp = curl_exec($ch);
+		$curl_code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+		$curl_error = curl_error($ch);
+		unset($ch);
 
-	$responseinfo['code'] = $curl_code;
-	$responseinfo['status'] = $curl_code . ($curl_error ? " " . $curl_error : "");
+		$responseinfo['code'] = $curl_code;
+		$responseinfo['status'] = $curl_code . ($curl_error ? " " . $curl_error : "");
+		$responseinfo['authmethod'] = 'basicauth';
 
-	// Request failed completely (transport error or HTTP error status)
-	if ($resp === false || $curl_code < 200 || $curl_code >= 400) {
-		$responseinfo['error'] = 1;
-		$responseinfo['message'] = "$command FAILED - Error " . $curl_code . ": " . $responseinfo['status'];
-		error_log("mshttp_call2: " . $responseinfo['message']);
-		return array(null, $responseinfo);
+		// Request failed completely (transport error or HTTP error status)
+		if ($resp === false || $curl_code < 200 || $curl_code >= 400) {
+			$responseinfo['error'] = 1;
+			$responseinfo['message'] = "$command FAILED - Error " . $curl_code . ": " . $responseinfo['status'];
+			error_log("mshttp_call2: " . $responseinfo['message']);
+			return array(null, $responseinfo);
+		}
 	}
 
 	$responseinfo['error'] = 0;

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import logging.handlers
@@ -15,6 +16,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import base64
@@ -260,6 +262,8 @@ def parse_miniservers(general_data: dict) -> dict:
             "ipaddress": ms_data.get("Ipaddress", ""),
             "use_https": use_https,
         }
+        if str(ms_data.get("Authmethod") or "").lower() == "token":
+            result[str(ms_id)]["token_ms"] = str(ms_id)   # see "Token authentication"
     return result
 
 def _split_credentials(fulluri: str) -> "tuple[str, dict | None]":
@@ -372,6 +376,235 @@ def send_udp_bundled(host: str, port: int,
     results += [_udp_out_send(host, port, packet)] * count
     return results
 
+# ─── Token authentication (#1211) ─────────────────────────────────────────────
+# Only for a miniserver with Authmethod "token" in general.json; all others keep
+# using Basic Auth. The token comes from loxberry.auth (libs/pythonlib), which
+# shares it with the plugins in data/system/tokens.json. That library blocks, so
+# it runs in a thread, and only to get or renew a token. It is kept here for all
+# values. The Miniserver wants every request signed with a new one-time key, so a
+# value costs two requests (getkey2 and the value) on the shared connection.
+#
+# A 401 gets one other token: the one another program stored meanwhile, or a new
+# one. If the Miniserver refuses that as well, the firewall guard pauses HTTP like
+# after a refused password. Failed logins lock the sender IP, so there is never
+# more than this one repetition, and none if the refused token was brand-new.
+#
+# If the Miniserver gives no usable token (firmware too old, missing right, ...),
+# Basic Auth is used for a while, always with a line in the log. No answer or a
+# wrong password is no reason for that: Basic Auth would fail in the same way.
+# Tokens, their hashes and passwords must never get into the log.
+TOKEN_TIMEOUT_S = 5
+TOKEN_RETRY_S   = 900     # Basic Auth this long, then the token gets another chance
+TOKEN_RETRY_AFTER_S = {"internal": 60, "fwtooold": 3600, "missingright": 86400}
+TOKEN_REFRESH_RETRY_S = 3600   # a renewal before the end failed: try again after this
+_PYTHONLIB = Path(__file__).resolve().parent.parent / "libs" / "pythonlib"
+
+
+class TokenUnusable(Exception):
+    """The miniserver answers, but the token cannot be used with it."""
+
+
+class TokenLogin:
+    """Token of one miniserver in this process."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()   # key and command belong together
+        self.tok: "dict | None" = None        # result of loxberry.auth.get_token()
+        self.refused: "str | None" = None     # last token that got a 401
+        self.refresh_at: float = 0.0          # look for a newer token then
+        self.basic_until: float = 0.0         # no usable token: Basic Auth until then
+        self.txp_basic: bool = False          # restart check not allowed with the token
+
+
+class TokenAnswer:
+    """What send_http() and ms_reboot_check() need of a response."""
+
+    def __init__(self, status: int, body: str = "", headers=None) -> None:
+        self.status, self.headers, self._body = status, headers or {}, body
+
+    async def text(self) -> str:
+        return self._body
+
+
+_token_logins: dict = {}            # ms_id -> TokenLogin
+_token_lib = None                   # module loxberry.auth, loaded on first use
+_token_lib_lock = threading.Lock()  # it keeps general.json and tokens in globals
+
+
+def token_forget(ms_id: str) -> None:
+    """Address, credentials or login method changed: start over."""
+    _token_logins.pop(str(ms_id), None)
+
+
+def _token_load(ms_id: str, refused: "str | None") -> dict:
+    """Blocking, runs in a thread: a valid token from the store or the miniserver,
+    but not the refused one. Result like loxberry.auth.get_token(), plus "left"
+    (seconds until it ends) and "new" (just issued by the miniserver)."""
+    global _token_lib
+    with _token_lib_lock:
+        if _token_lib is None:
+            if str(_PYTHONLIB) not in sys.path:
+                sys.path.insert(0, str(_PYTHONLIB))
+            from loxberry import auth
+            _token_lib = auth
+        lib = _token_lib
+        from loxberry.system import core, epoch2lox
+        # The library reads general.json and the token store once per process, but
+        # the gateway runs for months and both may have changed.
+        core._state.update(cfgwasread=False, miniservers=None, msClouddnsFetched=False)
+        lib._cache_clear()
+
+        opts = {"timeout": TOKEN_TIMEOUT_S}
+        before = lib.token_info(ms_id)
+        tok = lib.get_token(ms_id, **opts)
+        if tok["ok"]:
+            left = int(tok["validUntil"]) - epoch2lox()
+            stored = tok["token"] == before.get("token")
+            if stored and (tok["token"] == refused or left <= 0):
+                tok = lib.get_token(ms_id, force=1, **opts)
+            elif stored and left < lib.REFRESH_THRESHOLD:
+                fresh = lib.refresh_token(ms_id, **opts)
+                if fresh["ok"]:
+                    tok = fresh
+                elif fresh["error"] == "revoked":
+                    tok = lib.get_token(ms_id, force=1, **opts)
+        if tok["ok"]:
+            tok["new"] = tok["token"] != before.get("token")
+            tok["left"] = int(tok["validUntil"]) - epoch2lox()
+            tok["threshold"] = lib.REFRESH_THRESHOLD
+        return tok
+
+
+async def _token_ensure(ms_id: str, st: TokenLogin) -> "tuple[str | int, bool]":
+    """Make sure st.tok can be used. Returns ("ok" | "basic" | HTTP status, new)."""
+    now = time.monotonic()
+    if st.tok is not None and now < st.refresh_at:
+        return "ok", False
+    try:
+        tok = await asyncio.to_thread(_token_load, ms_id, st.refused)
+    except Exception as exc:   # e.g. general.json is being written right now
+        tok = {"ok": 0, "error": "internal", "message": type(exc).__name__}
+    if tok["ok"]:
+        known = st.tok["token"] if st.tok else None
+        st.tok = tok
+        # Look for a newer token when it gets close to its end. A wrong clock may
+        # make a new token look expired - that must not fetch one per value.
+        wait = max(tok["left"] - tok["threshold"], TOKEN_REFRESH_RETRY_S)
+        if tok["left"] > 0:
+            wait = min(wait, max(tok["left"], 60))
+        st.refresh_at = now + wait
+        if tok["token"] != known:
+            st.txp_basic = False
+            LOGOK(f"MS{ms_id}: token login, {'new' if tok['new'] else 'stored'} token, "
+                  f"valid for {max(tok['left'], 0) // 86400} day(s)")
+        return "ok", tok["new"]
+
+    error, message = tok["error"], _token_hide(tok.get("message"))
+    if st.tok is not None:
+        st.refresh_at = now + TOKEN_REFRESH_RETRY_S
+        LOGWARN(f"MS{ms_id}: token not renewed ({error}: {message}) - keeping the present one")
+        return "ok", False
+    if error == "unreachable":
+        raise ConnectionError(f"no token: {message}")
+    if error == "badcredentials":
+        LOGERR(f"MS{ms_id} refuses user and password when asked for a token")
+        return 401, False
+    if tok.get("code") in (403, 429):
+        # Locked: no request with the password now, the firewall guard pauses HTTP
+        LOGWARN(f"MS{ms_id}: no token, the Miniserver is locked ({message})")
+        return tok["code"], False
+    _token_give_up(ms_id, st, f"{error}: {message}", TOKEN_RETRY_AFTER_S.get(error, TOKEN_RETRY_S))
+    return "basic", False
+
+
+def _token_give_up(ms_id: str, st: TokenLogin, reason: str, wait: int = TOKEN_RETRY_S) -> None:
+    st.basic_until = time.monotonic() + wait
+    LOGWARN(f"MS{ms_id}: token login not possible ({reason}) - using user and password "
+            f"(Basic Auth), next try with a token in {wait // 60} min")
+
+
+def _token_hide(text) -> str:
+    """Error texts may contain the address of the request with the token hash."""
+    return re.sub(r"(autht=|/gettoken/|/refreshjwt/|/getkey2/)[^\s'\"]*", r"\1...", str(text))
+
+
+async def _token_fetch(session, ms: dict, path: str, tok: dict) -> TokenAnswer:
+    """One signed request: get the one-time key, then send the command."""
+    async def get(url: str) -> TokenAnswer:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=TOKEN_TIMEOUT_S),
+                               ssl=False if ms.get("use_https") else None) as resp:
+            return TokenAnswer(resp.status, await resp.text(errors="replace"), resp.headers)
+
+    lib  = _token_lib
+    user = quote(str(tok["user"]), safe="")
+    key  = await get(f"{ms['fulluri']}/jdev/sys/getkey2/{user}")
+    key.status = lib._effective_code(key.status, await key.text())
+    if key.status in (401, 403, 429) or key.status >= 500:
+        return key
+    val = lib._ll_value(await key.text()) if key.status == 200 else None
+    alg = lib._norm_alg(val.get("hashAlg")) if isinstance(val, dict) else None
+    if not alg or not val.get("key"):
+        # Never return this status: a 404 would mark the virtual input as missing.
+        raise TokenUnusable(f"no usable key, HTTP {key.status}")
+    sign = lib._token_hash(tok["token"], val["key"], alg)
+    answer = await get(f"{ms['fulluri']}{path}?autht={sign}&user={user}")
+    code = _TXP_CODE.search(await answer.text())
+    if answer.status == 200 and code and code.group(1) in ("401", "403"):
+        answer.status = int(code.group(1))   # not always mirrored into the HTTP status
+    return answer
+
+
+async def _token_get(session, ms: dict, path: str, basic_if_refused: bool) -> "TokenAnswer | None":
+    """GET with the token. None: the caller has to use Basic Auth."""
+    ms_id = ms["token_ms"]
+    st = _token_logins.setdefault(ms_id, TokenLogin())
+    async with st.lock:
+        if time.monotonic() < st.basic_until or (basic_if_refused and st.txp_basic):
+            return None
+        for attempt in (1, 2):
+            state, new = await _token_ensure(ms_id, st)
+            if state != "ok":
+                return TokenAnswer(state) if isinstance(state, int) else None
+            try:
+                answer = await _token_fetch(session, ms, path, st.tok)
+            except TokenUnusable as exc:
+                _token_give_up(ms_id, st, str(exc))
+                return None
+            except Exception as exc:
+                raise ConnectionError(_token_hide(exc) or type(exc).__name__) from None
+            if basic_if_refused:
+                if answer.status not in (401, 403):
+                    return answer
+                # May need more rights than the token has. No new token for that.
+                st.txp_basic = True
+                LOGINF(f"MS{ms_id}: {path} is not allowed with the token (HTTP {answer.status}) - "
+                       f"using user and password (Basic Auth) for it")
+                return None
+            if answer.status != 401:
+                return answer
+            st.refused, st.tok = st.tok["token"], None
+            if new or attempt == 2:
+                break
+            LOGWARN(f"MS{ms_id}: the token is no longer accepted (HTTP 401) - trying another one once")
+        return answer
+
+
+@contextlib.asynccontextmanager
+async def ms_get(session, ms: dict, path: str, basic_if_refused: bool = False):
+    """GET to a miniserver with the login method set for it."""
+    if ms.get("token_ms"):
+        answer = await _token_get(session, ms, path, basic_if_refused)
+        if answer is not None:
+            yield answer
+            return
+    # ssl=False skips certificate verification for self-signed Loxone certs;
+    # only applied when HTTPS is configured (Preferhttps/Transport in general.json).
+    async with session.get(ms["fulluri"] + path,
+                           headers=ms.get("headers"),
+                           timeout=aiohttp.ClientTimeout(total=5),
+                           ssl=False if ms.get("use_https") else None) as resp:
+        yield resp
+
 # ─── HTTP communication ───────────────────────────────────────────────────────
 async def send_http(session: aiohttp.ClientSession, ms: dict,
                     vi_name: str, value) -> tuple[bool, int | None]:
@@ -379,18 +612,9 @@ async def send_http(session: aiohttp.ClientSession, ms: dict,
     Returns (True, http_status) on 2xx, (False, http_status) on HTTP error,
     (False, None) on connection error."""
     path = f"/dev/sps/io/{quote(vi_name, safe='')}/{quote(str(value), safe='')}"
-    url  = ms["fulluri"] + path
-    LOGDEB(f"HTTP GET {url}")
-    # ssl=False skips certificate verification for self-signed Loxone certs;
-    # only applied when HTTPS is configured (Preferhttps/Transport in general.json).
-    ssl_param = False if ms.get("use_https") else None
+    LOGDEB(f"HTTP GET {ms['fulluri']}{path}")
     try:
-        async with session.get(
-            url,
-            headers=ms.get("headers"),
-            timeout=aiohttp.ClientTimeout(total=5),
-            ssl=ssl_param
-        ) as resp:
+        async with ms_get(session, ms, path) as resp:
             if resp.status < 300:
                 return True, resp.status
             if resp.status == 429:
@@ -1107,10 +1331,12 @@ def login_retry(ms_id: str) -> None:
 
 
 def login_config_changed(old: dict, new: dict) -> None:
-    """general.json reloaded: end the pause where address or credentials changed."""
+    """general.json reloaded: end the pause where address, credentials or the
+    login method changed."""
     for ms_id, ms in new.items():
         before = old.get(ms_id) or {}
-        if any(before.get(k) != ms.get(k) for k in ("fulluri", "headers")):
+        if any(before.get(k) != ms.get(k) for k in ("fulluri", "headers", "token_ms")):
+            token_forget(ms_id)
             login_retry(ms_id)
 
 
@@ -1245,8 +1471,8 @@ def fw_save_state(path: "Path | None" = None) -> None:
 async def fw_scan(ms_ids: list) -> None:
     """Read the VI names from the Miniservers' program files (same helper as the
     WebUI button 'Scan Miniserver'). VIs not in the program are then known as
-    missing without a single 404. Without rights or with token-only login the
-    scan fails and the 404 budget alone protects the Miniserver."""
+    missing without a single 404. Without rights the scan fails and the 404
+    budget alone protects the Miniserver."""
     ms_ids = [m for m in ms_ids if not _guard(m).scan_disabled]
     if not ms_ids:
         return
@@ -1552,12 +1778,8 @@ async def ms_reboot_check(session, ms_id: str) -> None:
         return
     if _guard(ms_id).paused(time.monotonic()):
         return   # firewall lock or refused login - do not add requests
-    ssl_param = False if ms.get("use_https") else None
     try:
-        async with session.get(ms["fulluri"] + "/dev/lan/txp",
-                               headers=ms.get("headers"),
-                               timeout=aiohttp.ClientTimeout(total=5),
-                               ssl=ssl_param) as resp:
+        async with ms_get(session, ms, "/dev/lan/txp", basic_if_refused=True) as resp:
             status = resp.status
             text = await resp.text() if status == 200 else ""
     except Exception as exc:

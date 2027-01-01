@@ -128,8 +128,9 @@ class TestStore(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_read_without_file(self):
         self.assertEqual(auth._store_file(), STORE)
@@ -178,6 +179,15 @@ class TestStore(unittest.TestCase):
         self.assertIsNone(auth._store_get_token("AB:CD:EF:01:02:03", "sortmgr"))
         self.assertEqual(auth._store_del_token("AB:CD:EF:01:02:03", "sortmgr"), 0)
 
+    def test_exchanged_miniserver(self):
+        tok = {"token": "abc123", "validUntil": 564559554, "rights": 1924}
+        auth._store_put_token("AB:CD:EF:01:02:03", "loxberry", {"msnr": "1"}, tok)
+        auth._store_put_token("AB:CD:EF:01:02:04", "loxberry", {"msnr": "2"}, tok)
+        auth._store_put_token("FF:CD:EF:01:02:05", "loxberry", {"msnr": 1}, tok)
+        self.assertEqual(auth._serial_from_store("1")[0], "FF:CD:EF:01:02:05")
+        self.assertEqual(auth._serial_from_store("2")[0], "AB:CD:EF:01:02:04")
+        self.assertIn("loxberry", auth._store_read()["AB:CD:EF:01:02:03"]["users"])
+
     def test_broken_file(self):
         with open(STORE, "w", encoding="utf-8") as fh:
             fh.write("{ das ist kein json")
@@ -190,8 +200,9 @@ class TestResolve(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_err(self):
         e = auth._err("unreachable", "timed out")
@@ -321,8 +332,9 @@ class TestFlows(unittest.TestCase):
         # the process cache outlives the file - clear it or a previous test's
         # token answers here
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
         self.ms = FakeMiniserver()
         auth.transport = self.ms
 
@@ -566,8 +578,9 @@ class TestProcessCache(unittest.TestCase):
     def setUp(self):
         auth.store_file = STORE
         auth._cache_clear()
-        if os.path.exists(STORE):
-            os.unlink(STORE)
+        for path in (STORE, STORE + ".pause"):
+            if os.path.exists(path):
+                os.unlink(path)
 
     def test_cache(self):
         auth._store_put_token("AA:BB:CC:DD:EE:FF", "cacheuser", {"msnr": "1"},

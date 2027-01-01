@@ -118,6 +118,7 @@ class LBSystem
 	public static $lang=NULL;
 	private static $SL=NULL;
 	private static $generaljson=NULL;
+	public static $generaljson_id = '';	// version of the file that was read, see loxberry_auth.php
 		
 	///////////////////////////////////////////////////////////////////
 	// Get the selected country from general.json
@@ -719,6 +720,9 @@ public static function plugindb_changed_time()
 	
 		# print ("READ miniservers FROM DISK\n");
 		
+		clearstatcache( true, LBHOMEDIR . "/config/system/general.json" );
+		$stat = @stat( LBHOMEDIR . "/config/system/general.json" );
+		self::$generaljson_id = $stat ? $stat['mtime'] . '-' . $stat['size'] : '';
 		$generaljson = json_decode( file_get_contents( LBHOMEDIR . "/config/system/general.json"), FALSE);
 		if ( $generaljson == NULL ) {
 			error_log( "loxberry_system.php: Cannot read general.json: " . json_last_error_msg () . " (" . json_last_error() . ")");
@@ -772,6 +776,8 @@ public static function plugindb_changed_time()
 			@$miniservers[$msnr]['Location']  = isset($ms->Location)  ? $ms->Location  : '';
 			@$miniservers[$msnr]['Latitude']  = isset($ms->Latitude)  ? $ms->Latitude  : '';
 			@$miniservers[$msnr]['Longitude'] = isset($ms->Longitude) ? $ms->Longitude : '';
+			// basicauth (default) or token - see loxberry_auth.php
+			@$miniservers[$msnr]['Authmethod'] = ( isset($ms->Authmethod) && strtolower($ms->Authmethod) === 'token' ) ? 'token' : 'basicauth';
 
 		}
 	}

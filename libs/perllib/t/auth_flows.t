@@ -238,7 +238,8 @@ $LoxBerry::Auth::transport = sub {
 	return $base_transport->($url, %o);
 };
 
-# Ausgangslage: frischer, lange gueltiger Token fuer loxberry
+# Ausgangslage: frischer, lange gueltiger Token fuer loxberry, keine Wartezeit
+unlink("$LoxBerry::Auth::store_file.pause");
 LoxBerry::Auth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry',
 	{ msnr => 1, name => 'Miniserver', firmware => '17.1.7.3' },
 	{ token => 'tokTESTVALUE123', validUntil => LoxBerry::System::epoch2lox() + 60*86400,
@@ -296,6 +297,7 @@ is( $i3->{error},   1,         'zweimal 401 bleibt ein Fehler' );
 is( $i3->{errcode}, 'revoked', 'Fehlercode revoked' );
 is( $c3, undef, 'kein Inhalt bei revoked' );
 $behaviour{cmd_401_once} = 0;
+unlink("$LoxBerry::Auth::store_file.pause");
 
 # --- Abgelaufener Token wird neu beschafft ---------------------------------
 LoxBerry::Auth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry',
@@ -310,6 +312,7 @@ is( scalar( grep { m{/jdev/sys/refreshjwt/} } @calls ), 0,
     'abgelaufener Token wird nicht erneuert, sondern neu geholt' );
 
 # --- Token unter der Schwelle wird erneuert --------------------------------
+unlink("$LoxBerry::Auth::store_file.pause");
 LoxBerry::Auth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry',
 	{ msnr => 1 },
 	{ token => 'tokTESTVALUE123', validUntil => LoxBerry::System::epoch2lox() + 3*86400,

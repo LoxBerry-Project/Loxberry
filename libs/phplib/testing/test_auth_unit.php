@@ -148,6 +148,14 @@ $g2 = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'loxberry');
 t_is( $g2['token'], 'def456', 'neuer Token gelesen' );
 
 LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'sortmgr', $msmeta, $tok);
+
+// Getauschter Miniserver: die Nummer gehoert nur noch zur neuen Seriennummer
+LBAuth::_store_put_token('AB:CD:EF:01:02:04', 'loxberry', array('msnr' => 2), $tok);
+LBAuth::_store_put_token('FF:CD:EF:01:02:05', 'loxberry', array('msnr' => $msmeta['msnr']), $tok);
+$swap = LBAuth::_store_read();
+t_is( isset($swap['AB:CD:EF:01:02:03']['msnr']), false, 'Tausch: alte Seriennummer verliert die Nummer' );
+t_is( $swap['AB:CD:EF:01:02:04']['msnr'], 2, 'Tausch: anderer Miniserver unveraendert' );
+LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'sortmgr', $msmeta, $tok);
 $gs = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'sortmgr');
 $gl = LBAuth::_store_get_token('AB:CD:EF:01:02:03', 'loxberry');
 t_is( $gs['token'], 'abc123', 'zweiter Benutzer' );
@@ -371,6 +379,7 @@ t_is( $tx['perm'], 4,         'uebergebene Permission wird verwendet' );
 t_is( $tx['user'], 'sortmgr', 'Token gehoert dem fremden Benutzer' );
 
 // --- token_info / request / refresh / kill ---------------------------------
+@unlink(LBAuth::$store_file . '.pause');
 LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry',
 	array('msnr' => 1, 'name' => 'Miniserver', 'firmware' => '17.1.7.3'),
 	array('token' => 'tokTESTVALUE123', 'validUntil' => epoch2lox() + 60*86400,
@@ -408,6 +417,7 @@ $behaviour['cmd_401_once'] = 2;
 list($c3, $i3) = LBAuth::request(1, '/jdev/sps/io/Test');
 t_is( $i3['errcode'], 'revoked', 'zweimal 401 ist revoked' );
 $behaviour['cmd_401_once'] = 0;
+@unlink(LBAuth::$store_file . '.pause');
 
 LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry', array('msnr' => 1),
 	array('token' => 'tokTESTVALUE123', 'validUntil' => epoch2lox() + 3*86400,
@@ -471,6 +481,7 @@ LBAuth::_store_del_token('AA:BB:CC:DD:EE:FF', 'cacheuser');
 t_is( LBAuth::_store_get_token('AA:BB:CC:DD:EE:FF', 'cacheuser'), null, 'del raeumt den Cache mit' );
 
 // --- POST-Unterstuetzung ---------------------------------------------------
+@unlink(LBAuth::$store_file . '.pause');
 LBAuth::_cache_clear();
 LBAuth::_store_put_token('AB:CD:EF:01:02:03', 'loxberry',
 	array('msnr' => 1, 'name' => 'Miniserver', 'firmware' => '17.1.7.3'),

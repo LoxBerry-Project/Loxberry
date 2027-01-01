@@ -21,8 +21,12 @@ Ausgabe auf stdout (JSON):
                          "source": "download" | "project:<msnr>",
                          "inputs": [{"name": "w4l_cur_tt", "type": "VirtualIn"}]}}}
 
-Fehlercodes in "error": auth_token, denied, unreachable, nofile, unpack, xml,
-http, internal
+Fehlercodes in "error": denied, unreachable, nofile, unpack, xml, http, internal
+
+Anmeldung immer mit Benutzer und Passwort, auch wenn für den Miniserver Token
+eingestellt ist (Authmethod in general.json, #1211): Auf /dev/fslist und
+/dev/fsget antwortet der Miniserver mit einem Token der Rechte App + SysWS mit 403
+(gemessen an einem Gen 1 mit 17.3.11.23). LoxBerry::IO hält es genauso.
 
 Herkunft: Download, Entpacken und Miniserver-Zuordnung folgen Stats4Lox-NG
 (mschlenstedt/LoxBerry-Plugin-Stats4Lox-NG, bin/libs/Loxone/GetLoxplan.pm,
@@ -393,20 +397,7 @@ def load_inputs_from_ms(msnr, miniservers, client):
 # ---------------------------------------------------------------------------
 # Scan
 # ---------------------------------------------------------------------------
-def token_auth_enabled(msnr) -> bool:
-	cfgdir = os.environ.get("LBSCONFIG") or os.path.join(
-		os.environ.get("LBHOMEDIR", "/opt/loxberry"), "config", "system")
-	try:
-		with open(os.path.join(cfgdir, "general.json"), "r", encoding="utf-8") as fh:
-			cfg = json.load(fh)
-		val = cfg.get("Miniserver", {}).get(str(msnr), {}).get("Authmethod")
-		return str(val or "").lower() == "token"
-	except (OSError, ValueError, AttributeError):
-		return False
-
-
-def scan(miniservers: dict, only=None, client_factory=MiniserverClient,
-         token_check=token_auth_enabled):
+def scan(miniservers: dict, only=None, client_factory=MiniserverClient):
 	result = {}
 	covered = {}
 	for msnr in sorted(miniservers, key=lambda k: (len(str(k)), str(k))):
@@ -420,9 +411,6 @@ def scan(miniservers: dict, only=None, client_factory=MiniserverClient,
 		if msnr in covered:
 			entry.update(ok=True, source="project:%s" % covered[msnr][0],
 			             inputs=covered[msnr][1])
-			continue
-		if token_check(msnr):
-			entry["error"] = "auth_token"
 			continue
 
 		try:
