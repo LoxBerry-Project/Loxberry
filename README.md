@@ -105,9 +105,7 @@ bash .github/ci/syntax-check.sh
 prove -I libs/perllib libs/perllib/t
 ```
 
-```bash
-for t in test_json_lock test_io test_auth_unit testmqttscan_parse testmqttgateway_pulse test_install_pth test_ms_credentials test_gateway_login_pause test_log; do python3 libs/pythonlib/testing/$t.py || echo "FAILED: $t"; done
-```
+Die übrigen Tests (Python) werden einzeln gestartet; die aktuellen Befehle stehen in [checks.yml](.github/workflows/checks.yml).
 
 | Verzeichnis | Inhalt |
 |---|---|
@@ -214,9 +212,7 @@ bash .github/ci/syntax-check.sh
 prove -I libs/perllib libs/perllib/t
 ```
 
-```bash
-for t in test_json_lock test_io test_auth_unit testmqttscan_parse testmqttgateway_pulse test_install_pth test_ms_credentials test_gateway_login_pause test_log; do python3 libs/pythonlib/testing/$t.py || echo "FAILED: $t"; done
-```
+The remaining tests (Python) are started one by one; the current commands are in [checks.yml](.github/workflows/checks.yml).
 
 | Directory | Contents |
 |---|---|
